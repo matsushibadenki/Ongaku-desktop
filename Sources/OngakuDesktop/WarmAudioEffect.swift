@@ -10,6 +10,9 @@
 
 import AVFoundation
 import Foundation
+#if canImport(OngakuAudioDSP)
+import OngakuAudioDSP
+#endif
 
 // Mac graph mutations and the modulation timer are confined to the main run loop.
 // Preserve the desktop concurrency contract while sharing iPhone's DSP topology.
@@ -21,7 +24,18 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
     private let tailSchedule: EffectTailGate.Schedule
     private lazy var tailGate = EffectTailGate(input: wetInputMixer, outputs: [highWetMixer],
                                                wetUnits: [highDoubler, highReverb], schedule: tailSchedule)
-    init(tailSchedule: @escaping EffectTailGate.Schedule = EffectTailGate.scheduleOnMain) {
+    enum HighBandMode { case original, shaper, adaa }
+
+    init(tailSchedule: @escaping EffectTailGate.Schedule = EffectTailGate.scheduleOnMain,
+         highBandMode: HighBandMode = .original) {
+        if highBandMode != .original,
+           let node = OngakuWarmShaperAudioUnit.makeNode(),
+           let unit = node.auAudioUnit as? OngakuWarmShaperAudioUnit {
+            unit.setAntialias(highBandMode == .adaa)
+            highStage = node
+        } else {
+            highStage = highSat
+        }
         self.tailSchedule = tailSchedule
     }
 
@@ -41,6 +55,7 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
     // High Path (Tube Simulation)
     private let highHPF = AVAudioUnitEQ(numberOfBands: 1)
     private let highSat = AVAudioUnitDistortion()
+    private let highStage: AVAudioUnitEffect
     private let highDownsampleMixer = AVAudioMixerNode()
     
     // --- 修正: コーラスの代わりにDelayを使用したダブリングとReverb ---
@@ -66,7 +81,7 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
             lowSat,
             lowDownsampleMixer,
             highHPF,
-            highSat,
+            highStage,
             highDownsampleMixer,
             highDoubler,
             highReverb,
@@ -173,8 +188,8 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
         engine.connect(lowDownsampleMixer, to: mainMixer, fromBus: 0, toBus: 1, format: format)
         
         // High Path (サチュレーション -> ダブリング -> リバーブ)
-        engine.connect(highHPF, to: highSat, format: format)
-        engine.connect(highSat, to: highDownsampleMixer, format: format)
+        engine.connect(highHPF, to: highStage, format: format)
+        engine.connect(highStage, to: highDownsampleMixer, format: format)
         engine.connect(highDownsampleMixer, to: [
             AVAudioConnectionPoint(node: mainMixer, bus: 2),
             AVAudioConnectionPoint(node: wetInputMixer, bus: 0)
@@ -194,13 +209,16 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
         }
     }
 
-    func resetTailState() { tailGate.resetPreservingEnabledState() }
+    func resetTailState() {
+        tailGate.resetPreservingEnabledState()
+        (highStage.auAudioUnit as? OngakuWarmShaperAudioUnit)?.reset()
+    }
 
     func apply(setting: RealtimeAudioEffectSetting) {
         let intensity = clamped(setting.parameters["intensity"], defaultValue: 0.78)
         let drive = clamped(setting.parameters["drive"], defaultValue: 0.44)
         let tone = clamped(setting.parameters["tone"], defaultValue: 0.50)
-        let flutter = clamped(setting.parameters["flutter"], defaultValue: 0.24)
+        let flutter = clamped(setting.parameters["flutter"], defaultValue: 0.0)
         let hybrid = clamped(setting.parameters["mc901"], defaultValue: 0.0)
 
         let intensityCurve = pow(intensity, 0.90)
@@ -234,7 +252,7 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
         lowLPF.bypass = false
         lowSat.bypass = false
         highHPF.bypass = false
-        highSat.bypass = false
+        highStage.bypass = false
         highDoubler.bypass = false
         highReverb.bypass = false
 
@@ -260,6 +278,9 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
         // High Path (Tube)
         highSat.preGain = Float(-8.0 + (driveCurve * 6.0 + hybridCurve * 4.0))
         highSat.wetDryMix = 100
+        if let shaper = highStage.auAudioUnit as? OngakuWarmShaperAudioUnit {
+            shaper.setDrive(Float(pow(10, (driveCurve * 6 + hybridCurve * 4) / 20)))
+        }
 
         // --- 修正: 艶と濡れ感の付加 ---
         // コーラスの代わりにショートディレイで厚みを出し、Varispeedの揺れと混ぜてウェット感を演出
@@ -272,8 +293,12 @@ final class WarmAudioEffect: AudioEffectNode, @unchecked Sendable {
         highReverb.bypass = !hasWetSignal
 
         mainMixer.outputVolume = 1.0
-        lowDownsampleMixer.outputVolume = Float(driveCurve * 0.10 * intensityCurve)
-        highDownsampleMixer.outputVolume = Float((driveCurve * 0.15 + hybridCurve * 0.05) * intensityCurve)
+        // Add a small amount of band-limited color without raising the dry level.
+        let lowMix = Float(driveCurve * 0.07 * intensityCurve)
+        let highMix = Float((driveCurve * 0.09 + hybridCurve * 0.03) * intensityCurve)
+        lowDownsampleMixer.outputVolume = lowMix
+        highDownsampleMixer.outputVolume = highMix
+        dryMixer.outputVolume = 1 / (1 + max(lowMix, highMix))
 
         // --- Wow / Flutter ---
         flutterDepth = flutterCurve * 0.016 * intensityCurve

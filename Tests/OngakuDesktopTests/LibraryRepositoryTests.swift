@@ -578,6 +578,36 @@ struct LibraryRepositoryTests {
         do { _ = try await repository.exportRecoverySnapshot(to: catalog); Issue.record("Snapshot inside the source accepted") } catch { }
     }
 
+    @Test("Recovery matching retains readable audio and propagates cancellation")
+    func recoveryMatchesWithUnreadableAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backups = root.appendingPathComponent("Media Organization Backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let unreadable = backups.appendingPathComponent("a.wav")
+        let readable = backups.appendingPathComponent("b.wav")
+        let bytes = Data([1, 2, 3])
+        try bytes.write(to: unreadable)
+        try bytes.write(to: readable)
+        let repository = LibraryRepository(rootURL: root)
+        let generated = try await repository.mediaOrganizationRecoveryMatches(in: root) { file in
+            if file.lastPathComponent == "a.wav" { throw CocoaError(.fileReadNoPermission) }
+            return try DeviceSyncFileIntegrity.sha256(of: file)
+        }
+        let report = try JSONDecoder().decode(RecoverySnapshot.Report.self, from: #require(generated))
+        let candidate = try #require(report.candidates.first)
+        #expect(report.candidates.count == 1)
+        #expect(candidate.backupFile == "b.wav")
+        #expect(candidate.sha256 == DeviceChunkTransfer.sha256(bytes))
+        #expect(report.unreadableBackupFiles == ["a.wav"])
+        #expect(try Data(contentsOf: unreadable) == bytes)
+        #expect(try Data(contentsOf: readable) == bytes)
+        do {
+            _ = try await repository.mediaOrganizationRecoveryMatches(in: root) { _ in throw CancellationError() }
+            Issue.record("Cancellation was treated as an unreadable file")
+        } catch is CancellationError {}
+    }
+
     @Test("A full export destination never changes the damaged source and can be retried")
     func recoverySnapshotOutOfSpace() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -586,17 +616,152 @@ struct LibraryRepositoryTests {
         let target = root.appendingPathComponent("Export")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         let repository = LibraryRepository(rootURL: catalog)
-        try await repository.save(playlists: [Playlist(name: "Original")])
+        let hash = DeviceChunkTransfer.sha256(Data([3]))
+        let track = Track(id: UUID(), title: "Original", artist: "", album: "", duration: 1,
+                          fileSize: 1, managedPath: "/example/Original.wav", sha256: hash,
+                          addedAt: .now, health: .verified)
+        try await repository.save(document: LibraryDocument(tracks: [track]))
         let manifest = catalog.appendingPathComponent("library-v1.json")
         let bytes = try Data(contentsOf: manifest)
-        let failing = LibraryRepository(rootURL: catalog, fileManager: FullDiskCopyFileManager(failingSource: manifest))
+        let journal = catalog.appendingPathComponent("media-organization-journal-v1.json")
+        let plan = catalog.appendingPathComponent("media-organization-recovery-plan-v1.json")
+        let evidence = journal.appendingPathExtension("damaged-\(UUID().uuidString)")
+        let backups = catalog.appendingPathComponent("Media Organization Backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: false)
+        let original = backups.appendingPathComponent("original.wav")
+        let recoveryFiles = [journal, plan, evidence, original]
+        for (index, file) in recoveryFiles.enumerated() { try Data([UInt8(index)]).write(to: file) }
+        let failing = LibraryRepository(rootURL: catalog, fileManager: FullDiskCopyFileManager(failingSource: backups))
         do { _ = try await failing.exportRecoverySnapshot(to: target); Issue.record("Expected full disk") }
         catch let error as POSIXError { #expect(error.code == .ENOSPC) }
         #expect(try Data(contentsOf: manifest) == bytes)
         let contents = try FileManager.default.contentsOfDirectory(atPath: target.path)
         #expect(contents.count == 1 && contents[0].hasSuffix(".partial"))
+        for (index, file) in recoveryFiles.enumerated() {
+            #expect(try Data(contentsOf: file) == Data([UInt8(index)]))
+        }
         let snapshot = try await repository.exportRecoverySnapshot(to: target)
+        for (index, file) in recoveryFiles.enumerated() {
+            let relative = String(file.path.dropFirst(catalog.path.count + 1))
+            #expect(try Data(contentsOf: snapshot.appendingPathComponent(relative)) == Data([UInt8(index)]))
+        }
+        let reportURL = snapshot.appendingPathComponent("media-organization-recovery-matches.json")
+        let report = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: reportURL)) as? [String: Any])
+        #expect(report["catalogReadable"] as? Bool == true)
+        let candidates = try #require(report["candidates"] as? [[String: Any]])
+        #expect(candidates.count == 1)
+        #expect(candidates.first?["backupFile"] as? String == "original.wav")
+        #expect(candidates.first?["matchingCatalogPaths"] as? [String] == [track.fileURL.path])
+        try bytes.write(to: catalog.appendingPathComponent("library-v1.backup.json"))
+        let broken = Data("broken primary".utf8)
+        try broken.write(to: manifest)
+        let fallback = try await repository.exportRecoverySnapshot(to: target)
+        let fallbackReport = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: fallback.appendingPathComponent(reportURL.lastPathComponent))
+        ) as? [String: Any])
+        #expect(fallbackReport["catalogReadable"] as? Bool == false)
+        #expect(fallbackReport["backupCatalogReadable"] as? Bool == true)
+        let fallbackCandidates = try #require(fallbackReport["candidates"] as? [[String: Any]])
+        #expect(fallbackCandidates.first?["matchingCatalogPaths"] as? [String] == [])
+        #expect(fallbackCandidates.first?["matchingBackupCatalogPaths"] as? [String] == [track.fileURL.path])
+        #expect(try Data(contentsOf: manifest) == broken)
+        let priorReport = fallback.appendingPathComponent(reportURL.lastPathComponent)
+        try FileManager.default.removeItem(at: priorReport)
+        let legacyCandidates = try await RecoverySnapshot(url: fallback).loadCandidates()
+        #expect(legacyCandidates.first?.matchingBackupCatalogPaths == [track.fileURL.path])
+        #expect(!FileManager.default.fileExists(atPath: priorReport.path))
+        let damagedReport = Data("{".utf8)
+        try damagedReport.write(to: priorReport)
+        let damagedSnapshot = RecoverySnapshot(url: fallback)
+        let regenerated = try await damagedSnapshot.loadCandidates()
+        let recovered = try #require(regenerated.first)
+        #expect(recovered.matchingBackupCatalogPaths == [track.fileURL.path])
+        let destination = target.appendingPathComponent("restored.wav")
+        try damagedSnapshot.restore(recovered, to: destination)
+        #expect(try Data(contentsOf: destination) == Data([3]))
+        #expect(try Data(contentsOf: fallback.appendingPathComponent("Media Organization Backups/original.wav")) == Data([3]))
+        #expect(try Data(contentsOf: priorReport) == damagedReport)
+        let backup = fallback.appendingPathComponent("library-v1.backup.json")
+        try broken.write(to: backup)
+        let audioOnly = try await damagedSnapshot.loadReport()
+        #expect(audioOnly.catalogReadable == false)
+        #expect(audioOnly.backupCatalogReadable == false)
+        let unmatched = try #require(audioOnly.candidates.first)
+        #expect(unmatched.matchingCatalogPaths.isEmpty)
+        #expect(unmatched.matchingBackupCatalogPaths == [])
+        let copy = try damagedSnapshot.restore(unmatched, to: destination, keepBoth: true)
+        #expect(copy != destination)
+        #expect(try Data(contentsOf: copy) == Data([3]))
+        #expect(try Data(contentsOf: destination) == Data([3]))
+        #expect(try Data(contentsOf: backup) == broken)
+        #expect(try Data(contentsOf: priorReport) == damagedReport)
+        #expect(try Data(contentsOf: fallback.appendingPathComponent("library-v1.json")) == broken)
         #expect(try Data(contentsOf: snapshot.appendingPathComponent("library-v1.json")) == bytes)
+    }
+
+    @Test("Manual recovery verifies copies and preserves existing destination files")
+    func restoresRecoveryCopyWithoutReplacement() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let snapshotFolder = root.appendingPathComponent("Snapshot")
+        let backups = snapshotFolder.appendingPathComponent("Media Organization Backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let source = backups.appendingPathComponent("original.wav")
+        let bytes = Data("verified audio".utf8)
+        try bytes.write(to: source)
+        let snapshot = RecoverySnapshot(url: snapshotFolder)
+        let candidate = RecoverySnapshot.Candidate(backupFile: source.lastPathComponent,
+            sha256: DeviceChunkTransfer.sha256(bytes), matchingCatalogPaths: [], matchingBackupCatalogPaths: nil)
+        let alias = root.appendingPathComponent("snapshot-link")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: snapshotFolder)
+        for folder in [snapshotFolder, backups, alias] {
+            let forbidden = folder.appendingPathComponent("forbidden.wav")
+            do {
+                try snapshot.restore(candidate, to: forbidden)
+                Issue.record("Restore wrote inside the recovery snapshot")
+            } catch let error as CocoaError {
+                #expect(error.code == .fileWriteNoPermission)
+            }
+            #expect(!FileManager.default.fileExists(atPath: forbidden.path))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path) == ["original.wav"])
+        let target = root.appendingPathComponent("restored.wav")
+        do {
+            try snapshot.restore(candidate, to: target, availableCapacity: { _ in 0 })
+            Issue.record("Restore accepted insufficient capacity")
+        } catch let error as CocoaError {
+            #expect(error.code == .fileWriteOutOfSpace)
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(try Data(contentsOf: source) == bytes)
+        var checks = 0
+        #expect(throws: CancellationError.self) {
+            try snapshot.restore(candidate, to: target, checkCancellation: {
+                checks += 1
+                if checks == 3 { throw CancellationError() }
+            })
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(try Data(contentsOf: source) == bytes)
+        let afterCancellation = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(!afterCancellation.contains { $0.hasPrefix(".ongaku-restore-") })
+        let existing = Data("existing file".utf8)
+        try existing.write(to: target)
+        #expect(throws: (any Error).self) { try snapshot.restore(candidate, to: target) }
+        #expect(try Data(contentsOf: target) == existing)
+        let numbered = try snapshot.restore(candidate, to: target, keepBoth: true)
+        #expect(numbered.lastPathComponent == "restored 2.wav")
+        #expect(try Data(contentsOf: numbered) == bytes)
+        #expect(try Data(contentsOf: target) == existing)
+        try FileManager.default.removeItem(at: target)
+        try snapshot.restore(candidate, to: target)
+        #expect(try Data(contentsOf: target) == bytes)
+
+        try existing.write(to: source)
+        let rejected = root.appendingPathComponent("rejected.wav")
+        #expect(throws: (any Error).self) { try snapshot.restore(candidate, to: rejected) }
+        #expect(!FileManager.default.fileExists(atPath: rejected.path))
+        #expect(try Data(contentsOf: source) == existing)
     }
 
     @Test("Generation backup capacity failure retains the damaged original")
@@ -2573,9 +2738,10 @@ struct LibraryRepositoryTests {
         #expect(try Data(contentsOf: destinations[0]) == existingDestinationData[0])
         #expect(try Data(contentsOf: destinations[1]) == existingDestinationData[1])
         #expect(store.tracks.map(\.managedPath) == tracks.map(\.managedPath))
-        #expect(!FileManager.default.fileExists(
+        let remainingBackups = try FileManager.default.contentsOfDirectory(
             atPath: catalog.appendingPathComponent("Media Organization Backups").path
-        ))
+        )
+        #expect(remainingBackups.isEmpty)
     }
 
     @Test("An interrupted Media organization journal rolls files back on next launch")
@@ -2641,8 +2807,8 @@ struct LibraryRepositoryTests {
         ))
     }
 
-    @Test("Media organization preserves its journal and replacement backup when rollback is interrupted")
-    func mediaOrganizationRollbackRetriesAfterStorageFailure() async throws {
+    @Test("Media organization preserves its journal and replacement backup when rollback is interrupted", arguments: [false, true])
+    func mediaOrganizationRollbackRetriesAfterStorageFailure(corrupt: Bool) async throws {
         struct Entry: Codable {
             var sourcePath: String; var destinationPath: String; var expectedSHA256: String
             var moved: Bool; var replacedDestinationBackupPath: String?
@@ -2667,20 +2833,46 @@ struct LibraryRepositoryTests {
         let replacement = Data("original destination".utf8)
         try replacement.write(to: backup)
         let journalURL = catalog.appendingPathComponent("media-organization-journal-v1.json")
+        let plan = catalog.appendingPathComponent("media-organization-recovery-plan-v1.json")
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(Journal(entries: [Entry(sourcePath: source.path, destinationPath: destination.path,
                     expectedSHA256: hash, moved: true, replacedDestinationBackupPath: backup.path)])).write(to: journalURL)
+        if corrupt {
+            try FileManager.default.copyItem(at: journalURL, to: plan)
+            try Data("broken".utf8).write(to: journalURL)
+        }
         let failing = LibraryRepository(rootURL: catalog, mediaURL: media,
-                                        fileManager: FailingOrganizationMoveFileManager())
+                                        fileManager: FailingOrganizationMoveFileManager(backupOnly: corrupt))
         do { _ = try await failing.load(); Issue.record("Recovery unexpectedly succeeded") } catch { }
-        #expect(try Data(contentsOf: destination) == audio)
+        #expect(try Data(contentsOf: corrupt ? source : destination) == audio)
         #expect(try Data(contentsOf: backup) == replacement)
-        #expect(FileManager.default.fileExists(atPath: journalURL.path))
+        #expect(FileManager.default.fileExists(atPath: (corrupt ? plan : journalURL).path))
+        if corrupt {
+            let conflict = Data("different audio".utf8)
+            try conflict.write(to: source)
+            do {
+                _ = try await LibraryRepository(rootURL: catalog, mediaURL: media).load()
+                Issue.record("Recovery accepted a substituted source")
+            } catch { }
+            #expect(try Data(contentsOf: source) == conflict)
+            #expect(try Data(contentsOf: backup) == replacement)
+            #expect(FileManager.default.fileExists(atPath: plan.path))
+            try audio.write(to: source)
+        }
+        let unrelated = backup.deletingLastPathComponent().appendingPathComponent("unrelated.wav")
+        try replacement.write(to: unrelated)
         let recovered = try await LibraryRepository(rootURL: catalog, mediaURL: media).load()
         #expect(recovered.document.tracks.first?.managedPath == source.path)
         #expect(try Data(contentsOf: source) == audio)
         #expect(try Data(contentsOf: destination) == replacement)
         #expect(!FileManager.default.fileExists(atPath: journalURL.path))
+        #expect(try Data(contentsOf: unrelated) == replacement)
+        #expect(!FileManager.default.fileExists(atPath: plan.path))
+        if corrupt {
+            let files = try FileManager.default.contentsOfDirectory(at: catalog, includingPropertiesForKeys: nil)
+            let damaged = try #require(files.first { $0.lastPathComponent.contains("media-organization-journal-v1.json.damaged-") })
+            #expect(try Data(contentsOf: damaged) == Data("broken".utf8))
+        }
     }
 
     @Test("A committed organization retains recovery data while the destination is missing")
@@ -2756,8 +2948,17 @@ struct LibraryRepositoryTests {
 }
 
 private final class FailingOrganizationMoveFileManager: FileManager, @unchecked Sendable {
+    private let backupOnly: Bool
+    init(backupOnly: Bool = false) {
+        self.backupOnly = backupOnly
+        super.init()
+    }
     override func moveItem(at srcURL: URL, to dstURL: URL) throws {
-        throw CocoaError(.fileWriteNoPermission)
+        if !backupOnly { throw CocoaError(.fileWriteNoPermission) }
+        if srcURL.deletingLastPathComponent().lastPathComponent == "Media Organization Backups" {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        try super.moveItem(at: srcURL, to: dstURL)
     }
 }
 

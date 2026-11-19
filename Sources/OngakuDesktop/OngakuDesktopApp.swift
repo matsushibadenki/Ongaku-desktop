@@ -545,7 +545,7 @@ struct OngakuDesktopApp: App {
                     Text(L10n.text("storage.migration.restartFailed.message") + "\n\n"
                          + (migrationRelauncher.errorMessage ?? ""))
                 }
-                .background(WindowMiniaturizeBridge(controller: windowPresentation))
+                .background(WindowMiniaturizeBridge(controller: windowPresentation, barColor: AppTheme.windowBar))
                 .environmentObject(library)
                 .environmentObject(player)
                 .environmentObject(appleMusicPlayback)

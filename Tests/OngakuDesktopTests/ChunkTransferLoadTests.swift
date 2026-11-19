@@ -104,10 +104,93 @@ struct ChunkTransferLoadTests {
         #expect(throws: (any Error).self) { try store.load(forSHA256: hash) }
         try Data([1, 2, 3]).write(to: url)
         #expect(throws: (any Error).self) { try store.load(forSHA256: hash) }
+        var recovered = try store.prepare(for: descriptor)
+        #expect(recovered.completedBytes == 0)
+        let quarantined = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".progress.damaged-") }
+        let evidence = try #require(quarantined.first)
+        #expect(try Data(contentsOf: evidence) == Data([1, 2, 3]))
+        try store.accept(.init(transferID: descriptor.transferID, index: 0, data: bytes), descriptor: descriptor, checkpoint: &recovered)
+        #expect(try store.finalizedFile(descriptor: descriptor, checkpoint: recovered).isFileURL)
+        try FileManager.default.removeItem(at: evidence)
+        let base = root.appendingPathComponent("\(hash).json")
+        let partial = root.appendingPathComponent("\(hash).part")
+        try Data("broken base".utf8).write(to: base)
+        let restarted = try store.prepare(for: descriptor)
+        #expect(restarted.completedBytes == 0)
+        #expect(try Data(contentsOf: partial) == bytes)
+        #expect(try store.prepare(for: descriptor).completedBytes == 0)
+        let originals = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let damagedBase = try #require(originals.first { $0.lastPathComponent.contains(".json.damaged-") })
+        #expect(try Data(contentsOf: damagedBase) == Data("broken base".utf8))
+        try FileManager.default.removeItem(at: damagedBase)
         try store.removeAll()
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
+
+    @Test func damagedBaseSurvivesReplacementCapacityFailure() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChunkBaseCapacity-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = Data(repeating: 17, count: 65536)
+        let tail = Data(repeating: 29, count: 43)
+        let complete = first + tail
+        let hash = DeviceChunkTransfer.sha256(complete)
+        let item = DeviceSyncItem(id: UUID(), title: "Recover", artist: "", album: "",
+            fileName: "recover.raw", fileSize: Int64(complete.count), sha256: hash, modifiedAt: .now)
+        var descriptor = DeviceChunkTransferDescriptor(transferID: UUID(), direction: .phoneToMac,
+            item: item, chunkSize: first.count,
+            chunkHashes: [DeviceChunkTransfer.sha256(first), DeviceChunkTransfer.sha256(tail)])
+        let store = DeviceTransferCheckpointStore(directory: root)
+        var old = try store.prepare(for: descriptor)
+        for (index, data) in [first, tail].enumerated() {
+            try store.accept(.init(transferID: descriptor.transferID, index: index, data: data),
+                descriptor: descriptor, checkpoint: &old)
+        }
+        let base = root.appendingPathComponent("\(hash).json")
+        let partial = root.appendingPathComponent("\(hash).part")
+        let progress = root.appendingPathComponent("\(hash).progress")
+        let staleProgress = try Data(contentsOf: progress)
+        let damaged = Data("damaged checkpoint".utf8)
+        try damaged.write(to: base)
+        let fullStore = DeviceTransferCheckpointStore(directory: root, writeCheckpoint: { _, _ in
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        })
+        #expect(throws: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))) {
+            try fullStore.prepare(for: descriptor)
+        }
+        #expect(try Data(contentsOf: base) == damaged)
+        #expect(try Data(contentsOf: partial) == complete)
+        #expect(try Data(contentsOf: progress) == staleProgress)
+        let evidence = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(".json.damaged-") }
+        #expect(!evidence.isEmpty)
+        for url in evidence { #expect(try Data(contentsOf: url) == damaged) }
+
+        // A fresh receiver and transfer ID model reconnecting after capacity is
+        // restored. Old receipts must not count toward the replacement journal.
+        descriptor.transferID = UUID()
+        let reconnected = DeviceTransferCheckpointStore(directory: root)
+        var recovered = try reconnected.prepare(for: descriptor)
+        #expect(recovered.storageGeneration != old.storageGeneration)
+        #expect(recovered.receivedIndexes.isEmpty)
+        #expect(try reconnected.load(forSHA256: hash)?.completedBytes == 0)
+        #expect(throws: DeviceChunkTransferError.incompleteTransfer) {
+            try reconnected.finalizedFile(descriptor: descriptor, checkpoint: recovered)
+        }
+        #expect(throws: DeviceChunkTransferError.chunkHashMismatch) {
+            try reconnected.accept(.init(transferID: descriptor.transferID, index: 0,
+                data: Data(repeating: 99, count: first.count)), descriptor: descriptor, checkpoint: &recovered)
+        }
+        for (index, data) in [tail, first].enumerated() {
+            try reconnected.accept(.init(transferID: descriptor.transferID, index: 1 - index, data: data),
+                descriptor: descriptor, checkpoint: &recovered)
+        }
+        let result = try reconnected.finalizedFile(descriptor: descriptor, checkpoint: recovered)
+        #expect(try Data(contentsOf: result) == complete)
+        #expect(try reconnected.prepare(for: descriptor).isComplete)
+        for url in evidence { #expect(try Data(contentsOf: url) == damaged) }
+    }
 
     @Test func largeSparseCheckpointResumesShortFinalChunk() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ChunkLargeResume-\(UUID())")

@@ -1322,7 +1322,7 @@
 "library.error.storageLockTimedOut" = "The library is busy with another operation. Try again shortly and check any external or network storage.";
 
 "settings.storage.exportRecovery" = "Export Recovery Information…";
-"settings.storage.exportRecovery.help" = "Copies the catalog, history, queue, and recovery records. Audio files and staged copies are not included. Keep the original library.";
+"settings.storage.exportRecovery.help" = "Copies the catalog, history, queue, recovery records, and files backed up during media organization. Keep the original library and its audio files.";
 "settings.storage.exportRecovery.success" = "Recovery information saved: %@";
 
 "library.error.damagedGeneration" = "The library generation information cannot be read. Keep the original data and use Export Recovery Information in Settings.";
@@ -1519,3 +1519,23 @@
 "effects.expand" = "Expand parameters";
 "effects.expanded" = "Expanded";
 "effects.collapsed" = "Collapsed";
+
+"settings.storage.reviewRecovery" = "Review Recovery Snapshot…";
+"settings.storage.recoveryCurrent" = "Current Catalog Matches";
+"settings.storage.recoveryBackup" = "Backup Catalog Matches";
+"settings.storage.restoreRecoveryCopy" = "Restore Copy to Folder…";
+"settings.storage.recoveryEmpty" = "No recovery audio candidates found.";
+
+"settings.storage.recoveryWithoutCatalogs" = "The catalogs could not be read. Check the filenames and restore the audio copies you need to another folder.";
+
+"settings.storage.recoveryCancelled" = "Restore canceled.";
+
+"settings.storage.recoveryCopying" = "Copying audio…";
+
+"settings.storage.recoveryVerifying" = "Verifying copy…";
+
+"settings.storage.recoveryLoading" = "Checking recovery snapshot…";
+
+"settings.storage.restoreOutsideSnapshot" = "Choose a folder outside the recovery snapshot to keep the snapshot intact.";
+
+"settings.storage.recoveryUnreadableFiles" = "Unreadable backup files";

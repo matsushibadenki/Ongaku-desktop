@@ -478,6 +478,29 @@ struct ChunkTransferWorkerTests {
             #expect(h.spy.checkpoints.count == 1)
         }
     }
+    @Test("Insufficient space for staging preserves a verified checkpoint for retry")
+    func stagingCapacityRetry() async throws {
+        try await withChunkFixture(1000) { fixture in
+            var descriptor = try fixture.descriptor()
+            let store = DeviceTransferCheckpointStore(directory: fixture.root.appendingPathComponent("receiver"))
+            var checkpoint = try store.prepare(for: descriptor)
+            try store.accept(fixture.payload(descriptor, 0), descriptor: descriptor, checkpoint: &checkpoint)
+
+            let limited = fixture.make(canReceive: { $0 == 0 })
+            limited.client.submit(.offer(descriptor))
+            try await chunkWait { limited.spy.controls.last?.action == .insufficientStorage }
+            await limited.flush()
+            #expect(limited.spy.commits.isEmpty)
+            #expect(try store.load(forSHA256: fixture.item.sha256)?.isComplete == true)
+
+            descriptor.transferID = UUID()
+            let retry = fixture.make()
+            retry.client.submit(.offer(descriptor))
+            try await chunkWait { retry.spy.commits.count == 1 }
+            #expect(retry.spy.requests.isEmpty)
+        }
+    }
+
     @Test("Send failures finish an outgoing callback once and cannot revive on completion replay")
     func networkFailure() async throws {
         try await withChunkFixture { f in

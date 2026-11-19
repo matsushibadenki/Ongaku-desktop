@@ -657,6 +657,9 @@ actor LibraryRepository {
     private var mediaOrganizationJournalURL: URL {
         rootURL.appendingPathComponent("media-organization-journal-v1.json")
     }
+    private var mediaOrganizationRecoveryPlanURL: URL {
+        rootURL.appendingPathComponent("media-organization-recovery-plan-v1.json")
+    }
     private var playlistArtworkDirectoryURL: URL {
         rootURL.appendingPathComponent("Playlist Artwork", isDirectory: true)
     }
@@ -937,7 +940,7 @@ actor LibraryRepository {
     }
 
     /// Save recovery metadata without interpreting or changing damaged files.
-    /// Audio and Incoming are intentionally excluded; keep the original library.
+    /// The media library and Incoming are excluded. Preserve organization backups.
     func exportRecoverySnapshot(to parent: URL) throws -> URL {
         try beginCatalogTransaction()
         defer { endCatalogTransaction() }
@@ -950,14 +953,25 @@ actor LibraryRepository {
         let partial = target.appendingPathComponent(name + ".partial", isDirectory: true)
         let completed = target.appendingPathComponent(name, isDirectory: true)
         try fileManager.createDirectory(at: partial, withIntermediateDirectories: false)
-        let names = ["catalog-generation-v1", "catalog-generation-established-v1", "library-v1.json", "library-v1.backup.json",
+        var names = ["catalog-generation-v1", "catalog-generation-established-v1", "library-v1.json", "library-v1.backup.json",
                      "playback-queue-v1.json", "playback-queue-v1.backup.json",
                      "playback-events-v1.json", "playback-events-v1.backup.json",
                      "catalog-write-journal-v1.json", "storage-restore-journal-v1.json",
                      "storage-restore-journal-v1.recovery.json", "import-journal-v1.json", "media-organization-journal-v1.json",
                      "device-sync-overlay-journal-v1.json", "device-sync-tags-v1.json",
                      "self-containment-journal-v1.json", "storage-recovery-v1.json",
-                     "Recovery Backups"]
+                     "media-organization-recovery-plan-v1.json", "Media Organization Backups", "Recovery Backups"]
+        let organizationEvidencePrefixes = [
+            "media-organization-journal-v1.json.damaged-",
+            "media-organization-recovery-plan-v1.json.damaged-"
+        ]
+        let retainedEvidence = try fileManager.contentsOfDirectory(atPath: source.path).filter { name in
+            organizationEvidencePrefixes.contains { prefix in
+                name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+            }
+        }
+        names.append(contentsOf: retainedEvidence.sorted())
+
         for name in names {
             try Task.checkCancellation()
             let item = source.appendingPathComponent(name)
@@ -965,8 +979,73 @@ actor LibraryRepository {
                 try fileManager.copyItem(at: item, to: partial.appendingPathComponent(name))
             }
         }
+        if let report = try mediaOrganizationRecoveryMatches(in: partial) {
+            try report.write(to: partial.appendingPathComponent("media-organization-recovery-matches.json"), options: .atomic)
+        }
         try fileManager.moveItem(at: partial, to: completed)
         return completed
+    }
+
+    func mediaOrganizationRecoveryMatches(
+        in snapshot: URL,
+        hashFile: (URL) throws -> String = {
+            try DeviceSyncFileIntegrity.sha256(of: $0, checkCancellation: { try Task.checkCancellation() })
+        }
+    ) throws -> Data? {
+        let backups = snapshot.appendingPathComponent("Media Organization Backups", isDirectory: true)
+        guard fileManager.fileExists(atPath: backups.path) else { return nil }
+        let directoryMetadata = try backups.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard directoryMetadata.isDirectory == true, directoryMetadata.isSymbolicLink != true else { return nil }
+
+        struct Candidate: Encodable {
+            let backupFile: String
+            let sha256: String
+            let matchingCatalogPaths: [String]
+            let matchingBackupCatalogPaths: [String]
+        }
+        func readCatalog(named name: String) -> LibraryDocument? {
+            let file = snapshot.appendingPathComponent(name)
+            guard let metadata = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  metadata.isRegularFile == true, metadata.isSymbolicLink != true,
+                  let data = try? Data(contentsOf: file),
+                  let document = try? decoder.decode(LibraryDocument.self, from: data),
+                  document.schemaVersion == LibraryDocument.currentSchema else { return nil }
+            return document
+        }
+        let catalog = readCatalog(named: manifestURL.lastPathComponent)
+        let backupCatalog = readCatalog(named: backupURL.lastPathComponent)
+        let tracksByHash = Dictionary(grouping: catalog?.tracks ?? []) { $0.sha256.lowercased() }
+        let backupTracksByHash = Dictionary(grouping: backupCatalog?.tracks ?? []) { $0.sha256.lowercased() }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        var candidates: [Candidate] = []
+        var unreadableBackupFiles: [String] = []
+        for file in try fileManager.contentsOfDirectory(at: backups, includingPropertiesForKeys: Array(keys))
+            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            try Task.checkCancellation()
+            do {
+                let metadata = try file.resourceValues(forKeys: keys)
+                guard metadata.isRegularFile == true, metadata.isSymbolicLink != true else { continue }
+                let hash = try hashFile(file)
+                let paths = Set((tracksByHash[hash] ?? []).map { $0.fileURL.path })
+                candidates.append(Candidate(backupFile: file.lastPathComponent, sha256: hash,
+                                            matchingCatalogPaths: paths.sorted(),
+                                            matchingBackupCatalogPaths: Set((backupTracksByHash[hash] ?? []).map { $0.fileURL.path }).sorted()))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                unreadableBackupFiles.append(file.lastPathComponent)
+            }
+        }
+        struct Report: Encodable {
+            let catalogReadable: Bool
+            let backupCatalogReadable: Bool
+            let candidates: [Candidate]
+            let unreadableBackupFiles: [String]
+        }
+        let reportEncoder = JSONEncoder()
+        reportEncoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try reportEncoder.encode(Report(catalogReadable: catalog != nil, backupCatalogReadable: backupCatalog != nil, candidates: candidates, unreadableBackupFiles: unreadableBackupFiles))
     }
 
     struct CatalogRescueUnavailable: LocalizedError {
@@ -1799,6 +1878,9 @@ actor LibraryRepository {
             )
         })
         try reservePersistentGeneration()
+        // All paths and hashes are known before moving any file.
+        try encoder.encode(journal).write(to: mediaOrganizationRecoveryPlanURL, options: .atomic)
+        try synchronizeOverlayFile(mediaOrganizationRecoveryPlanURL)
         try persistMediaOrganizationJournal(journal)
 
         var catalogCommitted = false
@@ -3456,14 +3538,32 @@ actor LibraryRepository {
     }
 
     private func clearMediaOrganizationJournal() throws {
-        guard fileManager.fileExists(atPath: mediaOrganizationJournalURL.path) else { return }
-        try fileManager.removeItem(at: mediaOrganizationJournalURL)
+        for url in [mediaOrganizationRecoveryPlanURL, mediaOrganizationJournalURL] {
+            if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
+        }
     }
 
     private func reconcileMediaOrganizationJournal(with tracks: [Track]) throws {
-        guard fileManager.fileExists(atPath: mediaOrganizationJournalURL.path) else { return }
-        let data = try Data(contentsOf: mediaOrganizationJournalURL)
-        let journal = try decoder.decode(MediaOrganizationJournal.self, from: data)
+        let primary = mediaOrganizationJournalURL
+        let plan = mediaOrganizationRecoveryPlanURL
+        let hasPrimary = fileManager.fileExists(atPath: primary.path)
+        guard hasPrimary || fileManager.fileExists(atPath: plan.path) else { return }
+        let journal: MediaOrganizationJournal
+        if hasPrimary {
+            let data = try Data(contentsOf: primary)
+            do {
+                journal = try decoder.decode(MediaOrganizationJournal.self, from: data)
+            } catch is DecodingError where fileManager.fileExists(atPath: plan.path) {
+                journal = try decoder.decode(MediaOrganizationJournal.self, from: Data(contentsOf: plan))
+                guard journal.schemaVersion == MediaOrganizationJournal.currentSchema else {
+                    throw RepositoryError.unsupportedSchema(journal.schemaVersion)
+                }
+                try fileManager.moveItem(at: primary,
+                    to: primary.appendingPathExtension("damaged-\(UUID().uuidString)"))
+            }
+        } else {
+            journal = try decoder.decode(MediaOrganizationJournal.self, from: Data(contentsOf: plan))
+        }
         guard journal.schemaVersion == MediaOrganizationJournal.currentSchema else {
             throw RepositoryError.unsupportedSchema(journal.schemaVersion)
         }
@@ -3481,18 +3581,24 @@ actor LibraryRepository {
                 }
             }
         } else {
-            try rollbackMediaOrganizationJournal(journal)
+            try rollbackMediaOrganizationJournal(journal, verifyExistingSources: true)
         }
         removeMediaOrganizationBackups(journal)
         try clearMediaOrganizationJournal()
     }
 
-    private func rollbackMediaOrganizationJournal(_ journal: MediaOrganizationJournal) throws {
+    private func rollbackMediaOrganizationJournal(
+        _ journal: MediaOrganizationJournal, verifyExistingSources: Bool = false
+    ) throws {
         for entry in journal.entries.reversed() {
             let source = URL(fileURLWithPath: entry.sourcePath)
             let destination = URL(fileURLWithPath: entry.destinationPath)
             let sourceExists = fileManager.fileExists(atPath: source.path)
             let destinationExists = fileManager.fileExists(atPath: destination.path)
+            if sourceExists, verifyExistingSources,
+               try Self.sha256(of: source) != entry.expectedSHA256 {
+                throw RepositoryError.copyVerificationFailed(source.lastPathComponent)
+            }
             if !sourceExists {
                 guard destinationExists,
                       try Self.sha256(of: destination) == entry.expectedSHA256 else {
@@ -3525,11 +3631,7 @@ actor LibraryRepository {
             guard let path = entry.replacedDestinationBackupPath else { continue }
             try? fileManager.removeItem(at: URL(fileURLWithPath: path))
         }
-        let directory = rootURL.appendingPathComponent(
-            "Media Organization Backups",
-            isDirectory: true
-        )
-        try? fileManager.removeItem(at: directory)
+        // Other interrupted operations may still have files in this directory.
     }
 
     private nonisolated static func safePathComponent(_ value: String) -> String {

@@ -306,6 +306,15 @@ enum DeviceChunkTransfer {
 
 struct DeviceTransferCheckpointStore: Sendable {
     let directory: URL
+    private let writeCheckpoint: @Sendable (Data, URL) throws -> Void
+
+    init(directory: URL,
+         writeCheckpoint: @escaping @Sendable (Data, URL) throws -> Void = {
+             try $0.write(to: $1, options: .atomic)
+         }) {
+        self.directory = directory
+        self.writeCheckpoint = writeCheckpoint
+    }
 
     func prepare(for descriptor: DeviceChunkTransferDescriptor) throws -> DeviceTransferCheckpoint {
         try prepare(validatedDescriptor: ValidatedDeviceChunkTransferDescriptor(descriptor))
@@ -314,7 +323,25 @@ struct DeviceTransferCheckpointStore: Sendable {
     func prepare(validatedDescriptor: ValidatedDeviceChunkTransferDescriptor) throws -> DeviceTransferCheckpoint {
         let descriptor = validatedDescriptor.descriptor
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let existing = try load(forSHA256: descriptor.item.sha256) {
+        let sha256 = descriptor.item.sha256
+        let baseURL = checkpointURL(forSHA256: sha256)
+        let existing: DeviceTransferCheckpoint?
+        do {
+            existing = try load(forSHA256: sha256, recoverDamagedProgress: true)
+        } catch let error as DecodingError {
+            let baseData = try Data(contentsOf: baseURL)
+            if (try? JSONDecoder().decode(DeviceTransferCheckpoint.self, from: baseData)) != nil {
+                throw error
+            }
+            // Archive a copy, keeping the active original until atomic
+            // replacement succeeds. On allocation failure, reopening still
+            // finds the damaged journal and payload. A new generation trusts
+            // no receipts from the damaged journal or its old sidecar.
+            try FileManager.default.copyItem(at: baseURL,
+                to: baseURL.appendingPathExtension("damaged-\(UUID().uuidString)"))
+            existing = nil
+        }
+        if let existing {
             let partial = partialURL(forSHA256: descriptor.item.sha256)
             let partialSize = (try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
             if existing.itemSHA256 == descriptor.item.sha256,
@@ -345,7 +372,16 @@ struct DeviceTransferCheckpointStore: Sendable {
             updatedAt: .now,
             storageGeneration: UUID()
         )
-        FileManager.default.createFile(atPath: partialURL(forSHA256: descriptor.item.sha256).path, contents: nil)
+        let partial = partialURL(forSHA256: sha256)
+        if FileManager.default.fileExists(atPath: partial.path) {
+            let values = try partial.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, let size = values.fileSize,
+                  Int64(size) <= descriptor.item.fileSize else {
+                throw DeviceChunkTransferError.checkpointMismatch
+            }
+        } else {
+            try Data().write(to: partial, options: .withoutOverwriting)
+        }
         try save(checkpoint)
         return checkpoint
     }
@@ -430,14 +466,25 @@ struct DeviceTransferCheckpointStore: Sendable {
         return partial
     }
 
-    func load(forSHA256 sha256: String) throws -> DeviceTransferCheckpoint? {
+    func load(forSHA256 sha256: String, recoverDamagedProgress: Bool = false) throws -> DeviceTransferCheckpoint? {
         guard sha256.isSHA256Hex else { throw DeviceChunkTransferError.invalidDescriptor }
         let url = checkpointURL(forSHA256: sha256)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         var checkpoint = try JSONDecoder().decode(DeviceTransferCheckpoint.self, from: Data(contentsOf: url))
         let progressURL = progressURL(forSHA256: sha256)
         if FileManager.default.fileExists(atPath: progressURL.path) {
-            let progress = try PropertyListDecoder().decode(Progress.self, from: Data(contentsOf: progressURL))
+            let data = try Data(contentsOf: progressURL)
+            let progress: Progress
+            do {
+                progress = try PropertyListDecoder().decode(Progress.self, from: data)
+            } catch is DecodingError where recoverDamagedProgress && checkpoint.storageGeneration != nil && checkpoint.receivedIndexes.isEmpty {
+                // Retain the damaged record. The base checkpoint does not prove
+                // receipt of any chunks recorded only in the sidecar.
+                let quarantine = progressURL.appendingPathExtension("damaged-\(UUID().uuidString)")
+                try FileManager.default.moveItem(at: progressURL, to: quarantine)
+                checkpoint.receivedIndexes = []
+                return checkpoint
+            }
             // A stale sidecar must never mark chunks from replacement metadata
             // as received. Ignore only a well-formed, different generation.
             if let generation = checkpoint.storageGeneration, progress.generation == generation {
@@ -539,7 +586,7 @@ struct DeviceTransferCheckpointStore: Sendable {
 
     private func save(_ checkpoint: DeviceTransferCheckpoint) throws {
         let data = try JSONEncoder().encode(checkpoint)
-        try data.write(to: checkpointURL(forSHA256: checkpoint.itemSHA256), options: .atomic)
+        try writeCheckpoint(data, checkpointURL(forSHA256: checkpoint.itemSHA256))
     }
 
     private func checkpointURL(forSHA256 sha256: String) -> URL {

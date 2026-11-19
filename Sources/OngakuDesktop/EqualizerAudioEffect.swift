@@ -305,7 +305,7 @@ final class GraphicEqualizerAudioEffect: AudioEffectNode {
 
     func apply(setting: RealtimeAudioEffectSetting) {
         isEnabled = setting.isEnabled
-        equalizer.bypass = !isEnabled
+        var hasActiveBand = false
         estimatedGainBoostDB = 0
         let rate = equalizer.inputFormat(forBus: 0).sampleRate
         for (index, band) in equalizer.bands.enumerated() {
@@ -315,11 +315,13 @@ final class GraphicEqualizerAudioEffect: AudioEffectNode {
             let supported = rate > 0 && Double(frequency) < rate / 2
             band.bypass = !supported || gain == 0
             guard supported else { continue }
+            hasActiveBand = hasActiveBand || gain != 0
             band.filterType = .parametric
             band.frequency = frequency
             band.bandwidth = 1
             band.gain = Float(gain)
             if isEnabled { estimatedGainBoostDB += max(0, gain) }
         }
+        equalizer.bypass = !isEnabled || !hasActiveBand
     }
 }

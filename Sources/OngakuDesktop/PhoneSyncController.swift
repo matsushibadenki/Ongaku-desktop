@@ -43,7 +43,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
     @Published private(set) var discoveredPhones: [DiscoveredPhone] = []
     @Published private(set) var usbMobileDevices: [USBMobileDevice] = []
     @Published private(set) var remoteItems: [DeviceSyncItem] = [] {
-        didSet { remoteHashes = Set(remoteItems.map(\.sha256)) }
+        didSet { remoteItemsByHash = Dictionary(grouping: remoteItems, by: \.sha256) }
     }
     @Published private(set) var remoteStorageInfo: DeviceStorageInfo?
     @Published private(set) var remoteOverlays: [DeviceSyncTrackOverlay] = []
@@ -91,7 +91,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
     private var peersByID: [String: MCPeerID] = [:]
     private var localItems: [UUID: DeviceSyncItem] = [:]
     private var localHashes: Set<String> = []
-    private var remoteHashes: Set<String> = []
+    private var remoteItemsByHash: [String: [DeviceSyncItem]] = [:]
     private var localURLs: [UUID: URL] = [:]
     private var localOverlays: [DeviceSyncTrackOverlay] = []
     private var localPlaylistOverlays: [DeviceSyncPlaylistOverlay] = []
@@ -528,7 +528,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
 
         var seenHashes: Set<String> = []
         let pending = items.filter { item in
-            !hasRemoteCopy(of: item) && seenHashes.insert(item.sha256).inserted
+            needsUpload(toPhone: item) && seenHashes.insert(item.sha256).inserted
         }
         guard !pending.isEmpty else { return }
 
@@ -551,7 +551,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
 
         var uploadHashes: Set<String> = []
         let uploads = uploadItems.filter {
-            !hasRemoteCopy(of: $0) && uploadHashes.insert($0.sha256).inserted
+            needsUpload(toPhone: $0) && uploadHashes.insert($0.sha256).inserted
         }
         var downloadHashes: Set<String> = []
         let downloads = downloadItems.filter {
@@ -594,8 +594,15 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
         lock.withLock { localHashes.contains(item.sha256) }
     }
 
+    func needsUpload(toPhone item: DeviceSyncItem) -> Bool {
+        guard let copies = remoteItemsByHash[item.sha256] else { return true }
+        return !copies.contains {
+            $0.title == item.title && $0.artist == item.artist && $0.album == item.album
+        }
+    }
+
     func hasRemoteCopy(of item: DeviceSyncItem) -> Bool {
-        remoteHashes.contains(item.sha256)
+        remoteItemsByHash[item.sha256] != nil
     }
 
     private func resetBulkSync() {

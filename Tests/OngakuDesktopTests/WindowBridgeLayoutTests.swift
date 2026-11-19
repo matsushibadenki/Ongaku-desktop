@@ -44,7 +44,7 @@ struct WindowBridgeLayoutTests {
             backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }
-        let host = TrackingHost(rootView: WindowMiniaturizeBridge(controller: controller))
+        let host = TrackingHost(rootView: WindowMiniaturizeBridge(controller: controller, barColor: AppTheme.windowBar))
         window.isHostingLayout = { [weak host] in host?.insideLayout == true }
         window.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -88,7 +88,11 @@ struct WindowBridgeLayoutTests {
         #expect(button.target === coordinator)
         controller.toggleMiniPlayer(in: second)
         #expect(controller.isMiniPlayer && second.contentMinSize == WindowPresentationController.miniContentSize)
+        #expect(second.isOpaque)
+        #expect(second.backgroundColor?.alphaComponent == 1)
+        #expect(second.backgroundColor == NSColor(AppTheme.windowBar).withAlphaComponent(1))
         controller.toggleMiniPlayer(in: second)
+        #expect(!second.isOpaque)
         #expect(!controller.isMiniPlayer && second.styleMask.contains(.resizable))
         WindowMiniaturizeBridge.dismantleNSView(probe, coordinator: coordinator)
         probe.scheduleWindowChange()

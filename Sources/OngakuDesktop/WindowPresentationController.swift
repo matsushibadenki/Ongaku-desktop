@@ -18,7 +18,10 @@ final class WindowPresentationController: ObservableObject {
     func attach(to window: NSWindow) {
         // SwiftUI can update the bridge during a window drag. Reapplying the
         // style mask at that point rebuilds the title bar while it is tracking.
-        guard managedWindow !== window else { return }
+        guard managedWindow !== window else {
+            if isMiniPlayer { applyMiniPlayerBar(to: window) }
+            return
+        }
         managedWindow = window
         // Keep the three-column layout below the title bar and its toolbar.
         // A full-size transparent title bar makes SwiftUI place the first row
@@ -26,13 +29,15 @@ final class WindowPresentationController: ObservableObject {
         if window.styleMask.contains(.fullSizeContentView) {
             window.styleMask.remove(.fullSizeContentView)
         }
-        if window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = false }
         window.isMovable = true
         window.isMovableByWindowBackground = true
         // The navigation and transport paint their own backgrounds. Leave the
         // spectrum regions clear for native behind-window backdrop sampling.
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        if isMiniPlayer {
+            applyMiniPlayerBar(to: window)
+        } else {
+            applyRegularBackground(to: window)
+        }
         window.titlebarSeparatorStyle = .none
         updateMiniaturizeButtonHelp(in: window)
         if isMiniPlayer {
@@ -70,9 +75,25 @@ final class WindowPresentationController: ObservableObject {
         }
     }
 
+    private func applyMiniPlayerBar(to window: NSWindow) {
+        let color = NSColor(AppTheme.windowBar).withAlphaComponent(1)
+        if window.backgroundColor != color { window.backgroundColor = color }
+        if !window.isOpaque { window.isOpaque = true }
+        // Suppress the native title bar material so the solid window color
+        // paints the title bar. The title bar still has its own layout area.
+        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+    }
+
+    private func applyRegularBackground(to window: NSWindow) {
+        if window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = false }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+    }
+
     private func enforceMiniPlayerSize(in window: NSWindow) {
         let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
         window.styleMask.remove(.resizable)
+        applyMiniPlayerBar(to: window)
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.contentMinSize = Self.miniContentSize
         window.contentMaxSize = Self.miniContentSize
@@ -95,6 +116,7 @@ final class WindowPresentationController: ObservableObject {
             height: CGFloat.greatestFiniteMagnitude
         )
         if wasResizable { window.styleMask.insert(.resizable) }
+        applyRegularBackground(to: window)
         window.standardWindowButton(.zoomButton)?.isEnabled = zoomButtonWasEnabled
         if let minSize = regularMinSize { window.minSize = minSize }
         if let maxSize = regularMaxSize { window.maxSize = maxSize }
@@ -114,6 +136,7 @@ final class WindowPresentationController: ObservableObject {
 
 struct WindowMiniaturizeBridge: NSViewRepresentable {
     @ObservedObject var controller: WindowPresentationController
+    let barColor: Color
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)

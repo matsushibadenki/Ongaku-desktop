@@ -88,9 +88,11 @@
 		A202610170000000000000021 /* Sources/OngakuDesktop/FinalOutputProtection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A202610170000000000000011 /* Sources/OngakuDesktop/FinalOutputProtection.swift */; };
 		A202610170000000000000022 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A202610170000000000000012 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm */; };
 		A465E0087AAC540D6807918C0 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A4EF008FA1AE94E03BD87EC86 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm */; };
+		A465E0087AAC540D6807918C1 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A4EF008FA1AE94E03BD87EC87 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm */; };
 		A202610220000000000000032 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A202610220000000000000031 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm */; };
 		A202610170000000000000023 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A202610170000000000000012 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm */; };
 		A87EC60EF8D4A4A5EA0E03292 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A4EF008FA1AE94E03BD87EC86 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm */; };
+		A87EC60EF8D4A4A5EA0E03293 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A4EF008FA1AE94E03BD87EC87 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm */; };
 		A202610220000000000000033 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm in Sources */ = {isa = PBXBuildFile; fileRef = A202610220000000000000031 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm */; };
 		A202610170000000000000050 /* Sources/OngakuDesktop/EffectTransitionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A202610170000000000000040 /* Sources/OngakuDesktop/EffectTransitionPolicy.swift */; };
 		A202610170000000000000051 /* Sources/OngakuDesktop/EffectTransitionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A202610170000000000000040 /* Sources/OngakuDesktop/EffectTransitionPolicy.swift */; };
@@ -305,6 +307,7 @@
 		A202610170000000000000011 /* Sources/OngakuDesktop/FinalOutputProtection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/OngakuDesktop/FinalOutputProtection.swift; sourceTree = SOURCE_ROOT; };
 		A202610170000000000000012 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/OngakuAudioDSP/TruePeakAudioUnit.mm; sourceTree = SOURCE_ROOT; };
 		A4EF008FA1AE94E03BD87EC86 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm; sourceTree = SOURCE_ROOT; };
+		A4EF008FA1AE94E03BD87EC87 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm; sourceTree = SOURCE_ROOT; };
 		A202610220000000000000031 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm; sourceTree = SOURCE_ROOT; };
 		A202610170000000000000040 /* Sources/OngakuDesktop/EffectTransitionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/OngakuDesktop/EffectTransitionPolicy.swift; sourceTree = SOURCE_ROOT; };
 		A202610170000000000000041 /* Sources/OngakuDesktop/EffectParameterTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/OngakuDesktop/EffectParameterTransition.swift; sourceTree = SOURCE_ROOT; };
@@ -426,6 +429,7 @@
 				A202610170000000000000011 /* Sources/OngakuDesktop/FinalOutputProtection.swift */,
 				A202610170000000000000012 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm */,
 				A4EF008FA1AE94E03BD87EC86 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm */,
+				A4EF008FA1AE94E03BD87EC87 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm */,
 				A202610220000000000000031 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm */,
 				DAA111110000000000000004 /* ApplicationAudioCapture.mm */,
 				DAA111110000000000000001 /* ApplicationAudioCapture.swift */,
@@ -715,6 +719,7 @@
 				A202610170000000000000050 /* Sources/OngakuDesktop/EffectTransitionPolicy.swift in Sources */,
 				A202610170000000000000022 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm in Sources */,
 				A465E0087AAC540D6807918C0 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm in Sources */,
+				A465E0087AAC540D6807918C1 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm in Sources */,
 				A202610220000000000000032 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm in Sources */,
 				DAA111110000000000000005 /* ApplicationAudioCapture.mm in Sources */,
 				DAA111110000000000000002 /* ApplicationAudioCapture.swift in Sources */,
@@ -831,6 +836,7 @@
 				A202610220000000000000043 /* AudioThreadGainStage.swift in Sources */,
 				A202610170000000000000023 /* Sources/OngakuAudioDSP/TruePeakAudioUnit.mm in Sources */,
 				A87EC60EF8D4A4A5EA0E03292 /* Sources/OngakuAudioDSP/SpectralTransientAudioUnit.mm in Sources */,
+				A87EC60EF8D4A4A5EA0E03293 /* Sources/OngakuAudioDSP/WarmShaperAudioUnit.mm in Sources */,
 				A202610220000000000000033 /* Sources/OngakuAudioDSP/GainEnvelopeAudioUnit.mm in Sources */,
 				DAA111110000000000000006 /* ApplicationAudioCapture.mm in Sources */,
 				DAA111110000000000000003 /* ApplicationAudioCapture.swift in Sources */,

@@ -524,6 +524,9 @@ private actor DeviceChunkTransferDisk {
                 guard let value = incoming[ticket] else { throw DeviceChunkTransferError.checkpointMismatch }
                 let partial = try store.finalizedFile(descriptor: value.descriptor.descriptor, checkpoint: value.checkpoint, checkCancellation: cancellation.check)
                 try cancellation.check()
+                guard canReceive(value.descriptor.descriptor.item.fileSize) else {
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("OngakuChunkStage", isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let url = directory.appendingPathComponent(ticket.token.uuidString)

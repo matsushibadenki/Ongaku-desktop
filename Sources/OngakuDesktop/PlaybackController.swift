@@ -2096,7 +2096,7 @@ final class PlaybackController: ObservableObject {
             }
         }
         let tapBlock = makeStereoMeterTapBlock(throttle: meterThrottle, deliver: deliver)
-        engine.mainMixerNode.installTap(
+        sourceMixerNode.installTap(
             onBus: 0,
             bufferSize: AudioVisualizationConfiguration.tapBufferSize,
             format: nil,
@@ -2107,7 +2107,7 @@ final class PlaybackController: ObservableObject {
 
     private func removeMeterTapIfNeeded() {
         guard isMeterTapInstalled else { return }
-        engine.mainMixerNode.removeTap(onBus: 0)
+        sourceMixerNode.removeTap(onBus: 0)
         isMeterTapInstalled = false
     }
 

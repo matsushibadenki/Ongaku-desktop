@@ -1322,7 +1322,7 @@
 "library.error.storageLockTimedOut" = "ライブラリが別の処理で使用中です。しばらくしてから再試行してください。外付け・ネットワークの保存先も確認してください。";
 
 "settings.storage.exportRecovery" = "復旧情報を書き出す…";
-"settings.storage.exportRecovery.help" = "台帳、履歴、キュー、復旧記録をコピーします。曲ファイルや作業中のコピーは含まれません。元のライブラリは保持してください。";
+"settings.storage.exportRecovery.help" = "台帳、履歴、キュー、復旧記録、メディア整理で退避したファイルをコピーします。通常の曲ライブラリは含まれません。元のライブラリは保持してください。";
 "settings.storage.exportRecovery.success" = "復旧情報を保存しました: %@";
 
 "library.error.damagedGeneration" = "ライブラリの世代情報を読み取れません。元データを保持し、設定の「復旧情報を書き出す」から退避してください。";
@@ -1519,3 +1519,23 @@
 "effects.expand" = "パラメーターを展開";
 "effects.expanded" = "展開中";
 "effects.collapsed" = "折りたたみ中";
+
+"settings.storage.reviewRecovery" = "復旧資料を確認…";
+"settings.storage.recoveryCurrent" = "現行台帳の候補";
+"settings.storage.recoveryBackup" = "バックアップ台帳の候補";
+"settings.storage.restoreRecoveryCopy" = "別フォルダに復元…";
+"settings.storage.recoveryEmpty" = "退避音源の候補がありません。";
+
+"settings.storage.recoveryWithoutCatalogs" = "台帳を読み取れません。ファイル名を確認し、必要な音源のコピーを別フォルダに復元できます。";
+
+"settings.storage.recoveryCancelled" = "復元を中止しました。";
+
+"settings.storage.recoveryCopying" = "音源をコピー中…";
+
+"settings.storage.recoveryVerifying" = "コピーを検証中…";
+
+"settings.storage.recoveryLoading" = "復旧資料を確認中…";
+
+"settings.storage.restoreOutsideSnapshot" = "復旧資料を保護するため、資料の外にあるフォルダを選んでください。";
+
+"settings.storage.recoveryUnreadableFiles" = "読み取れなかった退避音源";

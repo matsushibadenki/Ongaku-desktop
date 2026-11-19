@@ -13,3 +13,5 @@ NS_ASSUME_NONNULL_END
 #import "SpectralTransientAudioUnit.h"
 
 #import "ApplicationAudioCapture.h"
+
+#import "WarmShaperAudioUnit.h"

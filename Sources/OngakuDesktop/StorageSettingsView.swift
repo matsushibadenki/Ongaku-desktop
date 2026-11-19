@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -17,6 +18,7 @@ struct StorageSettingsView: View {
   @State private var isRescuingCatalog = false
   @State private var isShowingRescueConfirmation = false
   @State private var isExportingRecovery = false
+  @State private var recoverySnapshot: RecoverySnapshot?
   @State private var isShowingClearConfirmation = false
   @State private var resultMessage: String?
   @State private var errorMessage: String?
@@ -130,6 +132,16 @@ struct StorageSettingsView: View {
           .buttonStyle(.bordered)
           .disabled(isStorageOperationInProgress)
           .help(L10n.text("settings.storage.exportRecovery.help"))
+          Button(L10n.text("settings.storage.reviewRecovery")) {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            if panel.runModal() == .OK, let url = panel.url {
+              recoverySnapshot = RecoverySnapshot(url: url)
+            }
+          }
+          .buttonStyle(.bordered)
+          .disabled(isStorageOperationInProgress)
           Button {
             isShowingRescueConfirmation = true
           } label: {
@@ -236,6 +248,9 @@ struct StorageSettingsView: View {
           )
         }
       }
+    }
+    .sheet(item: $recoverySnapshot) { snapshot in
+      RecoverySnapshotView(snapshot: snapshot)
     }
     .scrollIndicators(.automatic)
     .alert(L10n.text("settings.storage.rescueCatalog"), isPresented: $isShowingRescueConfirmation) {
@@ -589,5 +604,278 @@ struct StorageSettingsView: View {
     isApplyingLocation || isImportingMusicLibrary || isRegisteringDroppedFolder || isClearingLibrary || isExportingRecovery || isRescuingCatalog || isCreatingRecoveryCopy
       || library.isSwitchingLibrary
       || library.activity == .importing || library.activity == .verifying || library.activity == .relinking
+  }
+}
+
+
+struct RecoverySnapshot: Identifiable, Sendable {
+  let url: URL
+  var id: URL { url }
+
+  struct Candidate: Decodable, Identifiable, Sendable {
+    let backupFile: String
+    let sha256: String
+    let matchingCatalogPaths: [String]
+    let matchingBackupCatalogPaths: [String]?
+    var id: String { backupFile }
+  }
+
+  struct Report: Decodable, Sendable {
+    let candidates: [Candidate]
+    let catalogReadable: Bool?
+    let backupCatalogReadable: Bool?
+    let unreadableBackupFiles: [String]?
+  }
+
+  func loadCandidates() async throws -> [Candidate] {
+    try await loadReport().candidates
+  }
+
+  func loadReport() async throws -> Report {
+    let access = url.startAccessingSecurityScopedResource()
+    defer { if access { url.stopAccessingSecurityScopedResource() } }
+    let report = url.appendingPathComponent("media-organization-recovery-matches.json")
+    let decoder = JSONDecoder()
+    do {
+      return try decoder.decode(Report.self, from: Data(contentsOf: report))
+    } catch CocoaError.fileReadNoSuchFile {
+      // Older exports may not include a report.
+    } catch is DecodingError {
+      // Rebuild in memory and retain the damaged report as recovery evidence.
+    }
+    let repository = LibraryRepository(rootURL: url)
+    guard let generated = try await repository.mediaOrganizationRecoveryMatches(in: url) else { return Report(candidates: [], catalogReadable: nil, backupCatalogReadable: nil, unreadableBackupFiles: nil) }
+    return try decoder.decode(Report.self, from: generated)
+  }
+
+  enum RestoreProgress: Sendable {
+    case copying(percent: Int?)
+    case verifying
+  }
+
+  @discardableResult
+  func restore(
+    _ candidate: Candidate, to target: URL, keepBoth: Bool = false,
+    availableCapacity: (URL) -> Int64? = { folder in
+      (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init)
+    },
+    checkCancellation: () throws -> Void = { try Task.checkCancellation() },
+    onProgress: (RestoreProgress) -> Void = { _ in }
+  ) throws -> URL {
+    try checkCancellation()
+    guard !candidate.backupFile.isEmpty, candidate.backupFile != ".", candidate.backupFile != "..",
+          !candidate.backupFile.contains("/") else { throw CocoaError(.fileReadInvalidFileName) }
+    let directory = url.appendingPathComponent("Media Organization Backups", isDirectory: true)
+    let source = directory.appendingPathComponent(candidate.backupFile)
+    let directoryInfo = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    let sourceInfo = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+    guard directoryInfo.isDirectory == true, directoryInfo.isSymbolicLink != true,
+          sourceInfo.isRegularFile == true, sourceInfo.isSymbolicLink != true else {
+      throw CocoaError(.fileReadNoPermission)
+    }
+    let folder = target.deletingLastPathComponent()
+    // Resolve aliases through symlinks before creating any staging files.
+    let snapshotPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+    let folderPath = folder.resolvingSymlinksInPath().standardizedFileURL.path
+    let snapshotPrefix = snapshotPath.hasSuffix("/") ? snapshotPath : snapshotPath + "/"
+    guard folderPath.caseInsensitiveCompare(snapshotPath) != .orderedSame,
+          !folderPath.lowercased().hasPrefix(snapshotPrefix.lowercased()) else {
+      throw CocoaError(.fileWriteNoPermission, userInfo: [
+        NSLocalizedDescriptionKey: L10n.text("settings.storage.restoreOutsideSnapshot")
+      ])
+    }
+    if let size = sourceInfo.fileSize, let available = availableCapacity(folder), available >= 0,
+       Int64(size) > available {
+      throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSFilePathErrorKey: folder.path])
+    }
+    let manager = FileManager.default
+    let staging = folder.appendingPathComponent(".ongaku-restore-" + UUID().uuidString)
+    try manager.createDirectory(at: staging, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: staging) }
+    let copied = staging.appendingPathComponent("audio")
+    try Data().write(to: copied, options: .withoutOverwriting)
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    let output = try FileHandle(forWritingTo: copied)
+    defer { try? output.close() }
+    let total = sourceInfo.fileSize ?? 0
+    var copiedBytes: Int64 = 0
+    var percent = 0
+    onProgress(.copying(percent: total > 0 ? 0 : nil))
+    while true {
+      try checkCancellation()
+      guard let block = try input.read(upToCount: 1_048_576), !block.isEmpty else { break }
+      try output.write(contentsOf: block)
+      copiedBytes += Int64(block.count)
+      if total > 0 {
+        let next = Int(min(100, Double(copiedBytes) * 100 / Double(total)))
+        if next != percent {
+          percent = next
+          onProgress(.copying(percent: percent))
+        }
+      }
+    }
+    try output.close()
+    onProgress(.verifying)
+    guard try DeviceSyncFileIntegrity.sha256(of: copied, checkCancellation: checkCancellation) == candidate.sha256.lowercased() else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    let stem = target.deletingPathExtension().lastPathComponent
+    for number in 1...1000 {
+      var destination = target
+      if number > 1 {
+        destination = folder.appendingPathComponent("\(stem) \(number)")
+        if !target.pathExtension.isEmpty {
+          destination.appendPathExtension(target.pathExtension)
+        }
+      }
+      try checkCancellation()
+      do {
+        try publish(copied, to: destination)
+        return destination
+      } catch {
+        let failure = error as NSError
+        let occupied = (failure.domain == NSPOSIXErrorDomain && failure.code == Int(EEXIST))
+          || (failure.domain == NSCocoaErrorDomain && failure.code == CocoaError.fileWriteFileExists.rawValue)
+        if !keepBoth || !occupied { throw error }
+      }
+    }
+    throw CocoaError(.fileWriteFileExists)
+  }
+
+  private func publish(_ copied: URL, to target: URL) throws {
+    // Both paths are on the destination volume. Publish the verified
+    // file atomically and reject an existing destination, even in a race.
+    try copied.withUnsafeFileSystemRepresentation { sourcePath in
+      try target.withUnsafeFileSystemRepresentation { targetPath in
+        guard let sourcePath, let targetPath else { throw CocoaError(.fileWriteInvalidFileName) }
+        if renamex_np(sourcePath, targetPath, UInt32(RENAME_EXCL)) != 0 {
+          let failure = errno
+          // Keep support for volumes that offer hard links but no exclusive rename.
+          if failure == ENOTSUP {
+            try FileManager.default.linkItem(at: copied, to: target)
+          } else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure),
+                          userInfo: [NSFilePathErrorKey: target.path])
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct RecoverySnapshotView: View {
+  let snapshot: RecoverySnapshot
+  @Environment(\.dismiss) private var dismiss
+  @State private var candidates: [RecoverySnapshot.Candidate] = []
+  @State private var message: String?
+  @State private var progress: RecoverySnapshot.RestoreProgress?
+  @State private var restoreWorker: Task<URL, Error>?
+  private var restoring: Bool { restoreWorker != nil }
+  @State private var unreadableBackupFiles: [String] = []
+  @State private var catalogsUnreadable = false
+  @State private var isLoading = true
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(L10n.text("settings.storage.reviewRecovery")).font(.headline)
+      if catalogsUnreadable && !candidates.isEmpty {
+        Text(L10n.text("settings.storage.recoveryWithoutCatalogs"))
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      }
+      if isLoading {
+        ProgressView(L10n.text("settings.storage.recoveryLoading"))
+      }
+      List {
+        ForEach(candidates) { candidate in
+          VStack(alignment: .leading, spacing: 6) {
+            Text(candidate.backupFile).font(.headline)
+            if !candidate.matchingCatalogPaths.isEmpty { Text(L10n.text("settings.storage.recoveryCurrent")) }
+            ForEach(candidate.matchingCatalogPaths, id: \.self) { Text($0).textSelection(.enabled) }
+            if candidate.matchingBackupCatalogPaths?.isEmpty == false { Text(L10n.text("settings.storage.recoveryBackup")) }
+            ForEach(candidate.matchingBackupCatalogPaths ?? [], id: \.self) { Text($0).textSelection(.enabled) }
+            Button(L10n.text("settings.storage.restoreRecoveryCopy")) { restore(candidate) }
+              .disabled(restoring)
+          }
+        }
+        if !unreadableBackupFiles.isEmpty {
+          Section(L10n.text("settings.storage.recoveryUnreadableFiles")) {
+            ForEach(unreadableBackupFiles, id: \.self) { Text($0).textSelection(.enabled) }
+          }
+        }
+      }
+      if let message { Text(message).textSelection(.enabled) }
+      if let progress {
+        switch progress {
+        case .copying(let percent):
+          if let percent {
+            ProgressView(L10n.text("settings.storage.recoveryCopying"), value: Double(percent), total: 100)
+          } else {
+            ProgressView(L10n.text("settings.storage.recoveryCopying"))
+          }
+        case .verifying:
+          ProgressView(L10n.text("settings.storage.recoveryVerifying"))
+        }
+      }
+      if let restoreWorker {
+        Button(L10n.text("common.cancel")) { restoreWorker.cancel() }
+      } else {
+        Button(L10n.text("common.close")) { dismiss() }
+      }
+    }
+    .padding(20)
+    .frame(minWidth: 600, minHeight: 400)
+    .interactiveDismissDisabled(restoring)
+    .task {
+      defer { isLoading = false }
+      do {
+        let report = try await snapshot.loadReport()
+        try Task.checkCancellation()
+        candidates = report.candidates
+        catalogsUnreadable = report.catalogReadable == false && report.backupCatalogReadable == false
+        unreadableBackupFiles = report.unreadableBackupFiles ?? []
+        if candidates.isEmpty && unreadableBackupFiles.isEmpty { message = L10n.text("settings.storage.recoveryEmpty") }
+      } catch is CancellationError {
+        return
+      } catch { message = error.localizedDescription }
+    }
+  }
+
+  private func restore(_ candidate: RecoverySnapshot.Candidate) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.canCreateDirectories = true
+    guard panel.runModal() == .OK, let folder = panel.url else { return }
+    let updates = AsyncStream<RecoverySnapshot.RestoreProgress>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let worker = Task.detached(priority: .utility) { [snapshot] in
+      defer { updates.continuation.finish() }
+      let sourceAccess = snapshot.url.startAccessingSecurityScopedResource()
+      let targetAccess = folder.startAccessingSecurityScopedResource()
+      defer {
+        if sourceAccess { snapshot.url.stopAccessingSecurityScopedResource() }
+        if targetAccess { folder.stopAccessingSecurityScopedResource() }
+      }
+      return try snapshot.restore(candidate, to: folder.appendingPathComponent(candidate.backupFile), keepBoth: true,
+                                  onProgress: { updates.continuation.yield($0) })
+    }
+    restoreWorker = worker
+    message = nil
+    Task {
+      defer {
+        restoreWorker = nil
+        progress = nil
+      }
+      for await update in updates.stream { progress = update }
+      do {
+        let restored = try await worker.value
+        message = L10n.format("settings.storage.exportRecovery.success", restored.path)
+      } catch is CancellationError {
+        message = L10n.text("settings.storage.recoveryCancelled")
+      } catch {
+        message = error.localizedDescription
+      }
+    }
   }
 }

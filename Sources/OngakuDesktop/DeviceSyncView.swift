@@ -921,7 +921,7 @@ struct DeviceSyncView: View {
     }
 
     private var missingOnPhoneItems: [DeviceSyncItem] {
-        selectedBulkItems.filter { !sync.hasRemoteCopy(of: $0) }
+        selectedBulkItems.filter { sync.needsUpload(toPhone: $0) }
     }
 
     private var phoneOnlyItems: [DeviceSyncItem] {

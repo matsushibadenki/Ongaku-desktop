@@ -1322,7 +1322,7 @@
 "library.error.storageLockTimedOut" = "资料库正被其他操作使用。请稍后重试，并检查外接或网络存储设备。";
 
 "settings.storage.exportRecovery" = "导出恢复信息…";
-"settings.storage.exportRecovery.help" = "复制资料库、历史记录、播放队列和恢复记录。不包含音频文件或暂存副本。请保留原资料库。";
+"settings.storage.exportRecovery.help" = "复制资料库目录、历史记录、播放队列、恢复记录及媒体整理时备份的文件。请保留原资料库及其音频文件。";
 "settings.storage.exportRecovery.success" = "恢复信息已保存：%@";
 
 "library.error.damagedGeneration" = "无法读取资料库的版本信息。请保留原始数据，并在设置中导出恢复信息。";
@@ -1519,3 +1519,23 @@
 "effects.expand" = "展开参数";
 "effects.expanded" = "已展开";
 "effects.collapsed" = "已收起";
+
+"settings.storage.reviewRecovery" = "查看恢复资料…";
+"settings.storage.recoveryCurrent" = "当前资料库匹配项";
+"settings.storage.recoveryBackup" = "备份资料库匹配项";
+"settings.storage.restoreRecoveryCopy" = "将副本恢复到文件夹…";
+"settings.storage.recoveryEmpty" = "没有可恢复的音频候选项。";
+
+"settings.storage.recoveryWithoutCatalogs" = "无法读取资料库目录。请核对文件名，将所需音频的副本恢复到其他文件夹。";
+
+"settings.storage.recoveryCancelled" = "恢复已取消。";
+
+"settings.storage.recoveryCopying" = "正在复制音频…";
+
+"settings.storage.recoveryVerifying" = "正在验证副本…";
+
+"settings.storage.recoveryLoading" = "正在检查恢复资料…";
+
+"settings.storage.restoreOutsideSnapshot" = "请选择恢复资料之外的文件夹，以保留原始恢复资料。";
+
+"settings.storage.recoveryUnreadableFiles" = "无法读取的备份音频";
