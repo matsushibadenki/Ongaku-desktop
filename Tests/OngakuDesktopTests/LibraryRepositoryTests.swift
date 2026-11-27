@@ -594,7 +594,7 @@ struct LibraryRepositoryTests {
             if file.lastPathComponent == "a.wav" { throw CocoaError(.fileReadNoPermission) }
             return try DeviceSyncFileIntegrity.sha256(of: file)
         }
-        let report = try JSONDecoder().decode(RecoverySnapshot.Report.self, from: #require(generated))
+        let report = try #require(generated)
         let candidate = try #require(report.candidates.first)
         #expect(report.candidates.count == 1)
         #expect(candidate.backupFile == "b.wav")

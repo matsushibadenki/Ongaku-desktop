@@ -980,7 +980,9 @@ actor LibraryRepository {
             }
         }
         if let report = try mediaOrganizationRecoveryMatches(in: partial) {
-            try report.write(to: partial.appendingPathComponent("media-organization-recovery-matches.json"), options: .atomic)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(report).write(to: partial.appendingPathComponent(RecoverySnapshot.Report.fileName), options: .atomic)
         }
         try fileManager.moveItem(at: partial, to: completed)
         return completed
@@ -991,18 +993,12 @@ actor LibraryRepository {
         hashFile: (URL) throws -> String = {
             try DeviceSyncFileIntegrity.sha256(of: $0, checkCancellation: { try Task.checkCancellation() })
         }
-    ) throws -> Data? {
+    ) throws -> RecoverySnapshot.Report? {
         let backups = snapshot.appendingPathComponent("Media Organization Backups", isDirectory: true)
         guard fileManager.fileExists(atPath: backups.path) else { return nil }
         let directoryMetadata = try backups.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard directoryMetadata.isDirectory == true, directoryMetadata.isSymbolicLink != true else { return nil }
 
-        struct Candidate: Encodable {
-            let backupFile: String
-            let sha256: String
-            let matchingCatalogPaths: [String]
-            let matchingBackupCatalogPaths: [String]
-        }
         func readCatalog(named name: String) -> LibraryDocument? {
             let file = snapshot.appendingPathComponent(name)
             guard let metadata = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
@@ -1017,7 +1013,7 @@ actor LibraryRepository {
         let tracksByHash = Dictionary(grouping: catalog?.tracks ?? []) { $0.sha256.lowercased() }
         let backupTracksByHash = Dictionary(grouping: backupCatalog?.tracks ?? []) { $0.sha256.lowercased() }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
-        var candidates: [Candidate] = []
+        var candidates: [RecoverySnapshot.Candidate] = []
         var unreadableBackupFiles: [String] = []
         for file in try fileManager.contentsOfDirectory(at: backups, includingPropertiesForKeys: Array(keys))
             .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
@@ -1027,7 +1023,7 @@ actor LibraryRepository {
                 guard metadata.isRegularFile == true, metadata.isSymbolicLink != true else { continue }
                 let hash = try hashFile(file)
                 let paths = Set((tracksByHash[hash] ?? []).map { $0.fileURL.path })
-                candidates.append(Candidate(backupFile: file.lastPathComponent, sha256: hash,
+                candidates.append(.init(backupFile: file.lastPathComponent, sha256: hash,
                                             matchingCatalogPaths: paths.sorted(),
                                             matchingBackupCatalogPaths: Set((backupTracksByHash[hash] ?? []).map { $0.fileURL.path }).sorted()))
             } catch is CancellationError {
@@ -1037,15 +1033,8 @@ actor LibraryRepository {
                 unreadableBackupFiles.append(file.lastPathComponent)
             }
         }
-        struct Report: Encodable {
-            let catalogReadable: Bool
-            let backupCatalogReadable: Bool
-            let candidates: [Candidate]
-            let unreadableBackupFiles: [String]
-        }
-        let reportEncoder = JSONEncoder()
-        reportEncoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try reportEncoder.encode(Report(catalogReadable: catalog != nil, backupCatalogReadable: backupCatalog != nil, candidates: candidates, unreadableBackupFiles: unreadableBackupFiles))
+        return RecoverySnapshot.Report(candidates: candidates, catalogReadable: catalog != nil,
+                                       backupCatalogReadable: backupCatalog != nil, unreadableBackupFiles: unreadableBackupFiles)
     }
 
     struct CatalogRescueUnavailable: LocalizedError {
