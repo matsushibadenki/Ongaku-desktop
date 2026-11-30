@@ -1081,11 +1081,11 @@
 "deviceSync.disconnect" = "断开连接";
 "deviceSync.connect" = "连接";
 "deviceSync.connect.waiting.title" = "正在等待在 %@ 上允许连接";
-"deviceSync.connect.waiting.description" = "请在 iPhone 上打开 Ongaku，确认配对码，然后点按“允许连接”。仅在 Mac 上无法完成此步骤。";
+"deviceSync.connect.waiting.description" = "确认配对码一致后，在 iPhone 上点按“允许连接”。";
 "deviceSync.connect.waiting.button" = "等待 iPhone 允许";
 "deviceSync.connect.timeout" = "iPhone 没有响应。请在 iPhone 上打开 Ongaku 的同步页面并允许连接请求，然后重试。";
 "deviceSync.discovery.title" = "查找你的 iPhone";
-"deviceSync.discovery.description" = "在 iPhone 上打开 Ongaku 后会自动检测，并在 iPhone 上显示连接请求。请确认两台设备的配对码一致后再允许。";
+"deviceSync.discovery.description" = "在 iPhone 的 Ongaku 中，打开“设置”里的“与 Mac 同步”。";
 "deviceSync.discovery.searching" = "正在搜索附近的 iPhone…";
 "deviceSync.discovery.permissionHelp" = "请在两台设备的“设置 > 隐私与安全性 > 本地网络”中允许 Ongaku，并连接到同一个 Wi-Fi 网络。";
 "deviceSync.usb.connected" = "已通过 USB 连接";
@@ -1539,3 +1539,5 @@
 "settings.storage.restoreOutsideSnapshot" = "请选择恢复资料之外的文件夹，以保留原始恢复资料。";
 
 "settings.storage.recoveryUnreadableFiles" = "无法读取的备份音频";
+
+"deviceSync.review.menu" = "查看更改";

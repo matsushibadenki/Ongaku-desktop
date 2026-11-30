@@ -43,8 +43,12 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
     @Published private(set) var discoveredPhones: [DiscoveredPhone] = []
     @Published private(set) var usbMobileDevices: [USBMobileDevice] = []
     @Published private(set) var remoteItems: [DeviceSyncItem] = [] {
-        didSet { remoteItemsByHash = Dictionary(grouping: remoteItems, by: \.sha256) }
+        didSet {
+            remoteItemsByHash = Dictionary(grouping: remoteItems, by: \.sha256)
+            remoteLibraryRevision &+= 1
+        }
     }
+    private(set) var remoteLibraryRevision: UInt64 = 0
     @Published private(set) var remoteStorageInfo: DeviceStorageInfo?
     @Published private(set) var remoteOverlays: [DeviceSyncTrackOverlay] = []
     @Published private(set) var remotePlaylistOverlays: [DeviceSyncPlaylistOverlay] = []
@@ -405,6 +409,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
             guard let self,
                   case .connecting = connectionState,
                   session.connectedPeers.isEmpty else { return }
+            Self.connectionLogger.notice("sync.invitation.timeout")
             connectionState = .failed(L10n.text("deviceSync.connect.timeout"))
             connectionAttemptTimeoutWorkItem = nil
         }
@@ -999,19 +1004,21 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
     private func updateTransferProgress(id: UUID, fraction: Double, completedBytes: Int64) {
         DispatchQueue.main.async { [weak self] in
             guard let self, let index = transferProjectionIndex.index(of: id, in: transfers) else { return }
-            transfers[index].updateProgress(fraction: fraction, completedBytes: completedBytes)
+            var updated = transfers[index]
+            updated.updateProgress(fraction: fraction, completedBytes: completedBytes)
+            guard transfers[index].fractionCompleted != updated.fractionCompleted
+                    || transfers[index].bytesTransferred != updated.bytesTransferred else { return }
+            transfers[index] = updated
         }
     }
 
     private func observe(_ progress: Progress, transferID: UUID) {
         let observation = progress.observe(\.fractionCompleted, options: [.initial, .new]) { [weak self] value, _ in
-            Task { @MainActor [weak self] in
-                self?.updateTransferProgress(
-                    id: transferID,
-                    fraction: value.fractionCompleted,
-                    completedBytes: value.completedUnitCount
-                )
-            }
+            self?.updateTransferProgress(
+                id: transferID,
+                fraction: value.fractionCompleted,
+                completedBytes: value.completedUnitCount
+            )
         }
         lock.withLock {
             transferProgresses[transferID] = progress
@@ -1142,9 +1149,13 @@ extension PhoneSyncController: MCNearbyServiceBrowserDelegate {
         withDiscoveryInfo info: [String: String]?
     ) {
         Task { @MainActor [weak self] in
-            guard let self, isStarted, browserLifecycle.isBrowsing else { return }
+            guard let self, browser === self.browser, isStarted, browserLifecycle.isBrowsing else { return }
             let id = peerID.displayName
-            lock.withLock { peersByID[id] = peerID }
+            let replaced = lock.withLock {
+                peersByID.updateValue(peerID, forKey: id).map { $0 != peerID } ?? false
+            }
+            if replaced { automaticInvitationCooldowns.removeValue(forKey: id) }
+            Self.connectionLogger.notice("sync.discovery.found endpointReplaced=\(replaced, privacy: .public)")
             let phone = DiscoveredPhone(
                 id: id,
                 name: peerID.displayName,
@@ -1157,12 +1168,16 @@ extension PhoneSyncController: MCNearbyServiceBrowserDelegate {
             } else {
                 discoveredPhones.append(phone)
             }
-            if session.connectedPeers.isEmpty {
-                if case .connecting = connectionState { return }
-                if reconnectRequests.consume(info?["reconnectRequest"], peer: id) {
-                    invite(phone, automatically: false)
-                    return
-                }
+            // A single discovery burst can report two endpoints with the same name.
+            // Resolve the current endpoint before using it for the first invitation.
+            try? await Task.sleep(for: .milliseconds(750))
+            guard isStarted, browserLifecycle.isBrowsing, browser === self.browser,
+                  lock.withLock({ peersByID[id] == peerID }),
+                  session.connectedPeers.isEmpty else { return }
+            if case .connecting = connectionState { return }
+            if reconnectRequests.consume(info?["reconnectRequest"], peer: id) {
+                invite(phone, automatically: false)
+                return
             }
             attemptAutomaticConnection(to: phone)
         }
@@ -1170,9 +1185,16 @@ extension PhoneSyncController: MCNearbyServiceBrowserDelegate {
 
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, browser === self.browser, isStarted, browserLifecycle.isBrowsing else { return }
             let id = peerID.displayName
-            _ = lock.withLock { peersByID.removeValue(forKey: id) }
+            let removed = lock.withLock {
+                guard peersByID[id] == peerID else { return false }
+                peersByID.removeValue(forKey: id)
+                return true
+            }
+            Self.connectionLogger.notice("sync.discovery.lost activeEndpoint=\(removed, privacy: .public)")
+            guard removed else { return }
+            automaticInvitationCooldowns.removeValue(forKey: id)
             discoveredPhones.removeAll { $0.id == id }
             if discoveredPhones.isEmpty, isStarted {
                 scheduleDiscoveryRetry()

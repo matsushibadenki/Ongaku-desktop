@@ -159,12 +159,12 @@ struct ContentView: View {
         }
         .onAppear {
             library.undoManager = undoManager
-            guard !LibraryQualificationConfiguration.isEnabled else { return }
             phoneSync.onVerifiedIncomingFile = { url in
                 Task { @MainActor in
                     await prepareFilesForImport([url], cleanupURLs: [url])
                 }
             }
+            guard !LibraryQualificationConfiguration.isEnabled else { return }
             phoneSync.updateLocalTracks(
                 library.tracks,
                 playbackEvents: library.playbackEvents,

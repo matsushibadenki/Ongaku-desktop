@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 #if !APP_STORE
 import Sparkle
@@ -32,6 +33,7 @@ struct LibraryQualificationConfiguration: Sendable {
     let rootURL: URL
     let preparationTrackCount: Int?
     var exercisesRecovery = false
+    var preparesSyncAudio = false
 
     static var current: Self? {
         parse(arguments: ProcessInfo.processInfo.arguments)
@@ -61,7 +63,8 @@ struct LibraryQualificationConfiguration: Sendable {
             trackCount = requestedCount
         }
         return Self(rootURL: rootURL, preparationTrackCount: trackCount,
-                    exercisesRecovery: arguments.contains("--ongaku-qualification-recovery"))
+                    exercisesRecovery: arguments.contains("--ongaku-qualification-recovery"),
+                    preparesSyncAudio: arguments.contains("--ongaku-qualification-sync-audio"))
     }
 }
 
@@ -75,7 +78,7 @@ enum LibraryQualificationFixture {
         let artistIDs = (0..<artistCount).map { stableUUID(namespace: 0x2000_0000, value: $0) }
         let albumIDs = (0..<albumCount).map { stableUUID(namespace: 0x3000_0000, value: $0) }
         let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let tracks = (0..<trackCount).map { index in
+        var tracks = (0..<trackCount).map { index in
             let artistIndex = index / tracksPerArtist
             let albumIndex = index / tracksPerAlbum
             let titlePrefix = switch index % 3 {
@@ -100,6 +103,9 @@ enum LibraryQualificationFixture {
                 albumID: albumIDs[albumIndex]
             )
         }
+        if configuration.preparesSyncAudio {
+            tracks[0] = try makeSyncTrack(in: configuration.rootURL)
+        }
         let document = LibraryDocument(
             updatedAt: baseDate,
             tracks: tracks,
@@ -111,6 +117,33 @@ enum LibraryQualificationFixture {
             mediaURL: configuration.rootURL.appendingPathComponent("Media", isDirectory: true)
         )
         try await repository.save(document: document)
+    }
+
+    private static func makeSyncTrack(in rootURL: URL) throws -> Track {
+        let media = rootURL.appendingPathComponent("Media", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        let url = media.appendingPathComponent("Ongaku Sync QA.wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let frames: AVAudioFrameCount = 48_000 * 30
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        buffer.frameLength = frames
+        if let channel = buffer.floatChannelData?[0] {
+            for frame in 0..<Int(frames) {
+                let edge = min(frame, Int(frames) - 1 - frame)
+                let envelope = min(1.0, Double(edge) / 480.0)
+                channel[frame] = Float(0.05 * envelope * sin(Double(frame) * 2 * .pi * 440 / 48_000))
+            }
+        }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        return Track(id: stableUUID(namespace: 0x5000_0000, value: 0),
+                     title: "Ongaku Sync QA", artist: "Ongaku", album: "Sync QA",
+                     duration: 30, fileSize: Int64(size), managedPath: url.path,
+                     sha256: try DeviceSyncFileIntegrity.sha256(of: url),
+                     addedAt: .now, lastVerifiedAt: .now, health: .verified)
     }
 
     private static func stableUUID(namespace: UInt32, value: Int) -> UUID {

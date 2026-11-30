@@ -21,6 +21,16 @@ struct DeviceSyncView: View {
     @State private var artistChoices: [ArtistChoice] = []
     @State private var albumChoices: [AlbumChoice] = []
 
+    @State private var bulkPlan = BulkPlan()
+
+    private struct BulkPlan {
+        var selectedCount = 0
+        var missing: [DeviceSyncItem] = []
+        var phoneOnly: [DeviceSyncItem] = []
+        var fitting: [DeviceSyncItem] = []
+        var fittingBytes: Int64 = 0
+    }
+
     private static let mobileAppURL = URL(
         string: "https://apps.apple.com/jp/app/ongaku-%E9%99%90%E7%95%8C%E3%81%BE%E3%81%A7%E9%AB%98%E9%9F%B3%E8%B3%AA%E3%82%92%E6%B1%82%E3%82%81%E3%82%8B%E3%83%8F%E3%82%A4%E3%83%AC%E3%82%BE%E9%9F%B3%E6%A5%BD%E3%83%97%E3%83%AC%E3%83%BC%E3%83%A4%E3%83%BC/id6761979714"
     )!
@@ -130,6 +140,7 @@ struct DeviceSyncView: View {
                 displayTags: library.syncedDisplayTags
             )
             sync.start()
+            refreshBulkPlan()
         }
         .onChange(of: library.contentRevision) {
             refreshLocalChoices()
@@ -139,7 +150,17 @@ struct DeviceSyncView: View {
                 playlists: library.playlists,
                 displayTags: library.syncedDisplayTags
             )
+            refreshBulkPlan()
         }
+        .onChange(of: sync.remoteLibraryRevision) { refreshBulkPlan() }
+        .onChange(of: sync.remoteStorageInfo) { refreshBulkPlan() }
+        .onChange(of: bulkScope) { refreshBulkPlan() }
+        .onChange(of: selectedArtists) { refreshBulkPlan() }
+        .onChange(of: selectedAlbums) { refreshBulkPlan() }
+        .onChange(of: selectedSongIDs) { refreshBulkPlan() }
+        .onChange(of: allSongsPolicy) { refreshBulkPlan() }
+        .onChange(of: capacityPriority) { refreshBulkPlan() }
+        .onChange(of: capacityReserve) { refreshBulkPlan() }
     }
 
     private var header: some View {
@@ -230,12 +251,10 @@ struct DeviceSyncView: View {
 
     private var discoveryContent: some View {
         VStack(alignment: .leading, spacing: AppTheme.spaceLG) {
-            Label(L10n.text("deviceSync.discovery.title"), systemImage: "iphone.radiowaves.left.and.right")
-                .font(.headline)
-
-            Text(L10n.text("deviceSync.discovery.description"))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 560, alignment: .leading)
+            if connectingPhoneName == nil {
+                Text(L10n.text("deviceSync.discovery.description"))
+                    .foregroundStyle(.secondary)
+            }
 
 #if !APP_STORE
             if !sync.usbMobileDevices.isEmpty {
@@ -266,9 +285,7 @@ struct DeviceSyncView: View {
                 }
             }
 
-            mobileAppCard
-
-            if sync.discoveredPhones.isEmpty {
+            if connectingPhoneName == nil && sync.discoveredPhones.isEmpty {
                 VStack(spacing: AppTheme.spaceMD) {
                     HStack(spacing: AppTheme.spaceSM) {
                         ProgressView()
@@ -286,10 +303,11 @@ struct DeviceSyncView: View {
                         sync.retryDiscovery()
                     }
                     .accessibilityIdentifier("device-sync.retry")
+                    mobileAppCard
                 }
                 .frame(maxWidth: .infinity, minHeight: 180)
                 .padding(.horizontal, AppTheme.spaceMD)
-            } else {
+            } else if !sync.discoveredPhones.isEmpty {
                 List(sync.discoveredPhones) { phone in
                     HStack(spacing: AppTheme.spaceMD) {
                         Image(systemName: "iphone")
@@ -325,36 +343,11 @@ struct DeviceSyncView: View {
     }
 
     private var mobileAppCard: some View {
-        HStack(spacing: AppTheme.spaceMD) {
-            Image(systemName: "iphone.gen3.radiowaves.left.and.right")
-                .font(.title2.weight(.medium))
-                .foregroundStyle(AppTheme.accent)
-                .frame(width: 44, height: 44)
-                .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.text("deviceSync.mobileApp.title"))
-                    .font(.headline)
-                Text(L10n.text("deviceSync.mobileApp.description"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: AppTheme.spaceMD)
-
-            Link(destination: Self.mobileAppURL) {
-                Label(L10n.text("deviceSync.mobileApp.download"), systemImage: "arrow.up.right")
-            }
-            .ongakuProminentButton()
-            .accessibilityHint(L10n.text("deviceSync.mobileApp.accessibilityHint"))
+        Link(destination: Self.mobileAppURL) {
+            Label(L10n.text("deviceSync.mobileApp.download"), systemImage: "arrow.up.right")
         }
-        .padding(AppTheme.spaceMD)
-        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(AppTheme.accent.opacity(0.22), lineWidth: 1)
-        }
+        .font(.callout)
+        .accessibilityHint(L10n.text("deviceSync.mobileApp.accessibilityHint"))
     }
 
 #if !APP_STORE
@@ -410,82 +403,23 @@ struct DeviceSyncView: View {
                 resumableTransferCard
             }
 
-            if !sync.remoteOverlays.isEmpty {
-                Button {
-                    isShowingOverlayPreview = true
-                } label: {
-                    HStack(spacing: AppTheme.spaceSM) {
-                        Image(systemName: "slider.horizontal.3")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.text("deviceSync.overlay.review"))
-                                .font(.headline)
-                            Text(L10n.format(
-                                "deviceSync.overlay.receivedCount",
-                                sync.remoteOverlays.count
-                            ))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            if !sync.remoteOverlays.isEmpty || !sync.remotePlaylistOverlays.isEmpty {
+                Menu {
+                    if !sync.remoteOverlays.isEmpty {
+                        Button(L10n.text("deviceSync.overlay.review"), systemImage: "slider.horizontal.3") {
+                            isShowingOverlayPreview = true
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(AppTheme.spaceMD)
-                    .background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, AppTheme.spaceLG)
-                .padding(.top, AppTheme.spaceSM)
-            }
-
-            if !sync.remotePlaylistOverlays.isEmpty {
-                Button {
-                    isShowingPlaylistPreview = true
-                } label: {
-                    HStack(spacing: AppTheme.spaceSM) {
-                        Image(systemName: "music.note.list")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.text("deviceSync.playlist.review"))
-                                .font(.headline)
-                            Text(L10n.format(
-                                "deviceSync.playlist.receivedCount",
-                                sync.remotePlaylistOverlays.count
-                            ))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if !sync.remotePlaylistOverlays.isEmpty {
+                        Button(L10n.text("deviceSync.playlist.review"), systemImage: "music.note.list") {
+                            isShowingPlaylistPreview = true
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(AppTheme.spaceMD)
-                    .background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                } label: {
+                    Label(L10n.text("deviceSync.review.menu"), systemImage: "ellipsis.circle")
                 }
-                .buttonStyle(.plain)
                 .padding(.horizontal, AppTheme.spaceLG)
-                .padding(.top, AppTheme.spaceSM)
-            }
-
-            if let receipt = sync.latestOverlayReceipt {
-                HStack(alignment: .top, spacing: AppTheme.spaceSM) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(AppTheme.good)
-                    Text(L10n.format(
-                        "deviceSync.overlay.receiptSummary",
-                        receipt.items.count,
-                        receipt.appliedFieldCount,
-                        receipt.ignoredCount
-                    ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, AppTheme.spaceLG)
-                .padding(.top, AppTheme.spaceSM)
+                .padding(.vertical, AppTheme.spaceXS)
             }
 
             if syncMode == .sync {
@@ -870,22 +804,19 @@ struct DeviceSyncView: View {
             .map(DeviceSyncView.item(from:))
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         localSyncItems = items
-        let artists = Dictionary(grouping: items) { item in
-            item.artist.isEmpty ? L10n.text("deviceSync.bulk.unknownArtist") : item.artist
+        let unknownArtist = L10n.text("deviceSync.bulk.unknownArtist")
+        let unknownAlbum = L10n.text("deviceSync.bulk.unknownAlbum")
+        var artists: [String: Int] = [:]
+        var albums: [AlbumSelection: Int] = [:]
+        for item in items {
+            let artist = item.artist.isEmpty ? unknownArtist : item.artist
+            let album = item.album.isEmpty ? unknownAlbum : item.album
+            artists[artist, default: 0] += 1
+            albums[AlbumSelection(artist: artist, album: album), default: 0] += 1
         }
-        artistChoices = artists.map { ArtistChoice(name: $0.key, count: $0.value.count) }
+        artistChoices = artists.map { ArtistChoice(name: $0.key, count: $0.value) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let albums = Dictionary(grouping: items) { item in
-            AlbumSelection(
-                artist: item.artist.isEmpty
-                    ? L10n.text("deviceSync.bulk.unknownArtist")
-                    : item.artist,
-                album: item.album.isEmpty
-                    ? L10n.text("deviceSync.bulk.unknownAlbum")
-                    : item.album
-            )
-        }
-        albumChoices = albums.map { AlbumChoice(selection: $0.key, count: $0.value.count) }
+        albumChoices = albums.map { AlbumChoice(selection: $0.key, count: $0.value) }
             .sorted {
                 if $0.selection.artist == $1.selection.artist {
                     return $0.selection.album.localizedStandardCompare($1.selection.album) == .orderedAscending
@@ -920,13 +851,26 @@ struct DeviceSyncView: View {
         }
     }
 
-    private var missingOnPhoneItems: [DeviceSyncItem] {
-        selectedBulkItems.filter { sync.needsUpload(toPhone: $0) }
+    private func refreshBulkPlan() {
+        let selected = selectedBulkItems
+        var plan = BulkPlan()
+        plan.selectedCount = selected.count
+        plan.missing = selected.filter { sync.needsUpload(toPhone: $0) }
+        plan.phoneOnly = sync.remoteItems.filter { !sync.hasLocalCopy(of: $0) }
+        if bulkScope == .all, allSongsPolicy == .fillCapacity, let storage = sync.remoteStorageInfo {
+            var remaining = max(0, storage.availableBytes - capacityReserve.rawValue)
+            for item in capacityOrdered(plan.missing) where item.fileSize <= remaining {
+                plan.fitting.append(item)
+                remaining -= item.fileSize
+                plan.fittingBytes += item.fileSize
+            }
+        }
+        bulkPlan = plan
     }
 
-    private var phoneOnlyItems: [DeviceSyncItem] {
-        sync.remoteItems.filter { !sync.hasLocalCopy(of: $0) }
-    }
+    private var missingOnPhoneItems: [DeviceSyncItem] { bulkPlan.missing }
+
+    private var phoneOnlyItems: [DeviceSyncItem] { bulkPlan.phoneOnly }
 
     private var pendingBulkItems: [DeviceSyncItem] {
         guard bulkScope == .all && allSongsPolicy == .fillCapacity else {
@@ -966,7 +910,7 @@ struct DeviceSyncView: View {
         }
         return L10n.format(
             "deviceSync.bulk.selectionSummary",
-            selectedBulkItems.count,
+            bulkPlan.selectedCount,
             plannedOperationCount
         )
     }
@@ -1018,19 +962,9 @@ struct DeviceSyncView: View {
         return "arrow.right.circle.fill"
     }
 
-    private var capacityPlannedItems: [DeviceSyncItem] {
-        guard let storage = sync.remoteStorageInfo else { return [] }
-        var remaining = max(0, storage.availableBytes - capacityReserve.rawValue)
-        var result: [DeviceSyncItem] = []
+    private var capacityPlannedItems: [DeviceSyncItem] { bulkPlan.fitting }
 
-        for item in capacityOrderedMissingItems where item.fileSize <= remaining {
-            result.append(item)
-            remaining -= item.fileSize
-        }
-        return result
-    }
-
-    private var capacityOrderedMissingItems: [DeviceSyncItem] {
+    private func capacityOrdered(_ missingOnPhoneItems: [DeviceSyncItem]) -> [DeviceSyncItem] {
         switch capacityPriority {
         case .recentlyModified:
             missingOnPhoneItems.sorted { $0.modifiedAt > $1.modifiedAt }
@@ -1050,13 +984,12 @@ struct DeviceSyncView: View {
         guard let storage = sync.remoteStorageInfo else {
             return L10n.text("deviceSync.bulk.capacity.unavailable")
         }
-        let plannedBytes = capacityPlannedItems.reduce(Int64(0)) { $0 + $1.fileSize }
         return L10n.format(
             "deviceSync.bulk.capacity.summary",
             ByteCountFormatter.string(fromByteCount: storage.availableBytes, countStyle: .file),
             ByteCountFormatter.string(fromByteCount: capacityReserve.rawValue, countStyle: .file),
             capacityPlannedItems.count,
-            ByteCountFormatter.string(fromByteCount: plannedBytes, countStyle: .file)
+            ByteCountFormatter.string(fromByteCount: bulkPlan.fittingBytes, countStyle: .file)
         )
     }
 

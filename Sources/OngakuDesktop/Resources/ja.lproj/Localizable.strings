@@ -1081,11 +1081,11 @@
 "deviceSync.disconnect" = "接続を解除";
 "deviceSync.connect" = "接続";
 "deviceSync.connect.waiting.title" = "%@での許可を待っています";
-"deviceSync.connect.waiting.description" = "iPhoneのOngakuを開き、表示された確認コードを確かめて「接続を許可」を押してください。Macだけでは接続を完了できません。";
+"deviceSync.connect.waiting.description" = "確認コードが一致したら、iPhoneで「接続を許可」を押してください。";
 "deviceSync.connect.waiting.button" = "iPhoneで許可待ち";
 "deviceSync.connect.timeout" = "iPhoneから応答がありませんでした。iPhoneでOngakuの同期画面を開き、接続要求を許可してからもう一度お試しください。";
 "deviceSync.discovery.title" = "iPhoneを見つける";
-"deviceSync.discovery.description" = "iPhone版Ongakuを開くと自動的に検出し、接続許可をiPhoneに表示します。両方の端末の確認コードが一致することを確かめてから承認してください。";
+"deviceSync.discovery.description" = "iPhoneのOngakuで「設定」から「Macとの同期」を開いてください。";
 "deviceSync.discovery.searching" = "近くのiPhoneを検索しています…";
 "deviceSync.discovery.permissionHelp" = "MacとiPhoneの両方で「設定 ＞ プライバシーとセキュリティ ＞ ローカルネットワーク」のOngakuを許可し、同じWi-Fiに接続してください。";
 "deviceSync.usb.connected" = "USB接続中";
@@ -1539,3 +1539,5 @@
 "settings.storage.restoreOutsideSnapshot" = "復旧資料を保護するため、資料の外にあるフォルダを選んでください。";
 
 "settings.storage.recoveryUnreadableFiles" = "読み取れなかった退避音源";
+
+"deviceSync.review.menu" = "変更を確認";

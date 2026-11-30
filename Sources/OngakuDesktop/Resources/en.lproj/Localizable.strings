@@ -1081,11 +1081,11 @@
 "deviceSync.disconnect" = "Disconnect";
 "deviceSync.connect" = "Connect";
 "deviceSync.connect.waiting.title" = "Waiting for approval on %@";
-"deviceSync.connect.waiting.description" = "Open Ongaku on your iPhone, verify the pairing code, then tap Allow Connection. The Mac cannot complete this step by itself.";
+"deviceSync.connect.waiting.description" = "Match the codes, then tap Allow Connection on your iPhone.";
 "deviceSync.connect.waiting.button" = "Waiting on iPhone";
 "deviceSync.connect.timeout" = "The iPhone did not respond. Open the sync screen in Ongaku on iPhone, allow the connection request, then try again.";
 "deviceSync.discovery.title" = "Find your iPhone";
-"deviceSync.discovery.description" = "Open Ongaku on iPhone to detect it automatically and show a connection request there. Confirm that the pairing codes match before accepting.";
+"deviceSync.discovery.description" = "On your iPhone, open Ongaku → Settings → Sync with Mac.";
 "deviceSync.discovery.searching" = "Searching for nearby iPhones…";
 "deviceSync.discovery.permissionHelp" = "Allow Ongaku under Settings > Privacy & Security > Local Network on both devices, then connect them to the same Wi-Fi network.";
 "deviceSync.usb.connected" = "Connected by USB";
@@ -1539,3 +1539,5 @@
 "settings.storage.restoreOutsideSnapshot" = "Choose a folder outside the recovery snapshot to keep the snapshot intact.";
 
 "settings.storage.recoveryUnreadableFiles" = "Unreadable backup files";
+
+"deviceSync.review.menu" = "Review changes";
