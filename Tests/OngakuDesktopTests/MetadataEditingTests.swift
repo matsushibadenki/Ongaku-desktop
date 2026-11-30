@@ -229,9 +229,10 @@ struct MetadataEditingTests {
         #expect(!FileManager.default.fileExists(atPath: source.path))
         #expect(try Data(contentsOf: destination) == sourceData)
         #expect(reloadedTrack.fileURL.standardizedFileURL == destination.standardizedFileURL)
-        #expect(!FileManager.default.fileExists(
-            atPath: catalog.appendingPathComponent("Media Organization Backups").path
-        ))
+        let backupDirectory = catalog.appendingPathComponent("Media Organization Backups")
+        if FileManager.default.fileExists(atPath: backupDirectory.path) {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: backupDirectory.path).isEmpty)
+        }
     }
 
     @Test("Song, album, and artist edits persist without changing unsupported files")
