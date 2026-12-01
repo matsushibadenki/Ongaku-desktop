@@ -52,7 +52,7 @@ struct RecoveryCopyTests {
             // LibraryStore's independent derived index may finish concurrently.
             // It is not source catalog/audio/recovery data.
             if file.lastPathComponent.contains(".sqlite") { continue }
-            if ignoringSearchIndexRollback, file.deletingLastPathComponent() == catalog,
+            if ignoringSearchIndexRollback, file.deletingLastPathComponent().path == catalog.path,
                file.lastPathComponent == rollbackName || file.lastPathComponent.hasPrefix(rollbackName + ".sb-") {
                 continue
             }
@@ -426,6 +426,8 @@ struct RecoveryCopyTests {
         #expect(store.playbackQueue == f.document.playbackQueue)
         #expect(store.tracks.allSatisfy { $0.managedPath.hasPrefix(media.path + "/") })
         #expect(!store.isSwitchingLibrary)
-        #expect(try snapshot(f.media, ignoringSearchIndexRollback: true) == before)
+        let after = try snapshot(f.media, ignoringSearchIndexRollback: true)
+        let changedPaths = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }
+        #expect(changedPaths.isEmpty)
     }
 }
