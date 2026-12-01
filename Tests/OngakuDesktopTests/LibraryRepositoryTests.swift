@@ -2028,6 +2028,66 @@ struct LibraryRepositoryTests {
         #expect(try Data(contentsOf: ignored) == Data("not audio".utf8))
     }
 
+    @Test("Untagged phone imports retain announced names through the library store")
+    @MainActor func receivedImportMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("transfer-id-track.mp3")
+        try Data([73, 68, 51]).write(to: source)
+        let store = LibraryStore(repository: LibraryRepository(rootURL: root.appendingPathComponent("catalog"),
+                                                               mediaURL: root.appendingPathComponent("music")))
+        var item = DeviceSyncItem(id: UUID(), title: "Track", artist: "Artist", album: "Album",
+                                  fileName: "original.mp3", fileSize: 3, sha256: "", modifiedAt: .now)
+        let drafts = await store.requiredImportMetadata(for: [source], receivedItems: [source: item])
+        let draft = try #require(drafts.first)
+        #expect(draft.isComplete)
+        let imported = await store.importFiles([source], requiredMetadataOverrides: [draft.id: draft])
+        #expect(imported)
+        let track = try #require(store.tracks.first)
+        #expect(track.title == "Track" && track.artist == "Artist" && track.album == "Album")
+        item.title = " "
+        item.album = ""
+        let partial = await store.requiredImportMetadata(for: [source], receivedItems: [source: item])
+        #expect(partial.first?.title == "original")
+        #expect(partial.first?.requiresAlbum == true && partial.first?.requiresArtist == false)
+    }
+
+    @Test("Duplicate track IDs cannot overwrite the catalog or crash a subsequent launch")
+    func duplicateCatalogIDs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = LibraryRepository(rootURL: root)
+        let track = Track(id: UUID(), title: "Song", artist: "Artist", album: "Album", duration: 1,
+                          fileSize: 1, managedPath: root.appendingPathComponent("song.mp3").path,
+                          sha256: "example", addedAt: .now, health: .verified)
+        try await repository.save(tracks: [track])
+        let primary = root.appendingPathComponent("library-v1.json")
+        let good = try Data(contentsOf: primary)
+        await #expect(throws: (any Error).self) { try await repository.save(tracks: [track, track]) }
+        #expect(try Data(contentsOf: primary) == good)
+        try good.write(to: root.appendingPathComponent("library-v1.backup.json"))
+        var damaged = try #require(JSONSerialization.jsonObject(with: good) as? [String: Any])
+        let tracks = try #require(damaged["tracks"] as? [[String: Any]])
+        damaged["tracks"] = tracks + tracks
+        let bytes = try JSONSerialization.data(withJSONObject: damaged)
+        try bytes.write(to: primary)
+        let recovered = try await LibraryRepository(rootURL: root).load()
+        #expect(recovered.recoveredFromBackup)
+        #expect(recovered.document.tracks.map(\.id) == [track.id])
+        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let evidence = try #require(files.first { $0.lastPathComponent.hasPrefix("library-v1.duplicate-ids-") })
+        #expect(try Data(contentsOf: evidence) == bytes)
+    }
+
+    @Test("Track and disc tags accept missing numbers and missing totals")
+    func emptyTrackAndDiscTags() {
+        #expect(LibraryRepository.parseNumberAndTotal("") == (nil, nil))
+        #expect(LibraryRepository.parseNumberAndTotal("/") == (nil, nil))
+        #expect(LibraryRepository.parseNumberAndTotal("/12") == (nil, 12))
+        #expect(LibraryRepository.parseNumberAndTotal("3/12") == (3, 12))
+    }
+
     @Test("The automatic Ongaku Media directory is created only by a managed import")
     func createsAutomaticMediaDirectoryOnFirstImport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -3051,8 +3111,8 @@ struct StorageDelayedFailureTests {
     }
 
 #if DEBUG
-    @Test("CD import reloads one recovered song when another repository commits first")
-    func cdImportRecoveryWinsTheHandoff() async throws {
+    @Test("File and CD imports reload the committed catalog when another repository wins", arguments: [false, true])
+    func cdImportRecoveryWinsTheHandoff(fromCD: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -3066,22 +3126,32 @@ struct StorageDelayedFailureTests {
         await store.load()
         let gate = StorageWriteGate(fails: false)
         defer { gate.resume.signal() }
-        store.cdImportFinishedTestGate = {
+        store.importFinishedTestGate = {
             gate.entered.signal()
             _ = await Task.detached { @Sendable [gate] in gate.waitUntilResumed() }.value
         }
         let request = AudioCDImportRequest(sourceURL: source, title: "T", artist: "A", album: "B", trackNumber: 1, trackCount: 1)
-        let importing = Task { await store.importAudioCD([request]) }
+        let importing = Task {
+            if fromCD { return await store.importAudioCD([request]) }
+            let draft = RequiredImportMetadataDraft(sourceURL: source, title: "T", artist: "A", album: "B",
+                                                    requiresArtist: true, requiresAlbum: true)
+            return await store.importFiles([source], requiredMetadataOverrides: [draft.id: draft]) ? 1 : 0
+        }
         let reached = await Task.detached { @Sendable [gate] in gate.waitUntilEntered() }.value
         #expect(reached)
         guard reached else { gate.resume.signal(); _ = await importing.value; return }
-        let recovered = try await LibraryRepository(rootURL: catalog, mediaURL: media).load()
+        let other = LibraryRepository(rootURL: catalog, mediaURL: media)
+        let recovered = try await other.load()
         #expect(recovered.recoveredImportCount == 1)
+        var edited = recovered.document.tracks
+        edited[0].title = "Committed edit"
+        try await other.save(tracks: edited)
         gate.resume.signal()
         #expect(await importing.value == 0)
-        store.cdImportFinishedTestGate = nil
+        store.importFinishedTestGate = nil
         #expect(store.tracks.count == 1)
         #expect(store.tracks.first?.id == recovered.document.tracks.first?.id)
+        #expect(store.tracks.first?.title == "Committed edit")
         let actual = try await LibraryRepository(rootURL: catalog, mediaURL: media).load().document
         #expect(actual.tracks.count == 1)
         #expect(try Data(contentsOf: try #require(actual.tracks.first?.fileURL)) == bytes)

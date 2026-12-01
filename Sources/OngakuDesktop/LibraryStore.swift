@@ -118,6 +118,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var audioFeatureAnalysisPauseReason: AudioFeatureAnalysisPauseReason?
     @Published private(set) var audioFeatureRevision = 0
     @Published private(set) var audioFeatureAnalysisProgress: AudioFeatureAnalysisProgress?
+    @Published var sidebarRootRevision: UInt64 = 0
     @Published var selectedSection: LibrarySection = .songs {
         didSet { if oldValue != selectedSection { schedulePresentation() } }
     }
@@ -1424,12 +1425,12 @@ final class LibraryStore: ObservableObject {
         }.prefix(12))
     }
 
-    private var storageGeneration = UUID()
+    private(set) var storageGeneration = UUID()
     private var metadataWritingLibraries: Set<String> = []
     private var organizingLibraries: Set<String> = []
 #if DEBUG
     var metadataWriteTestGate: (@MainActor () async -> Void)?
-    var cdImportFinishedTestGate: (@MainActor () async -> Void)?
+    var importFinishedTestGate: (@MainActor () async -> Void)?
 #endif
     private var storageSwitchWaiters: [CheckedContinuation<Void, Never>] = []
     private(set) var storageIdentity = UUID()
@@ -1664,15 +1665,16 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func requiredImportMetadata(for urls: [URL]) async -> [RequiredImportMetadataDraft] {
-        await repository.requiredImportMetadata(for: urls)
+    func requiredImportMetadata(for urls: [URL], receivedItems: [URL: DeviceSyncItem] = [:]) async -> [RequiredImportMetadataDraft] {
+        await repository.requiredImportMetadata(for: urls, receivedItems: receivedItems)
     }
 
+    @discardableResult
     func importFiles(
         _ urls: [URL],
         requiredMetadataOverrides: [String: RequiredImportMetadataDraft] = [:]
-    ) async {
-        guard !urls.isEmpty, !isSwitchingLibrary else { return }
+    ) async -> Bool {
+        guard !urls.isEmpty, !isSwitchingLibrary else { return false }
         let generation = storageGeneration
         let repository = self.repository
         activity = .importing
@@ -1684,7 +1686,7 @@ final class LibraryStore: ObservableObject {
             return normalized
         }
         let required = await repository.requiredImportMetadata(for: urls)
-        guard generation == storageGeneration else { return }
+        guard generation == storageGeneration else { return false }
         let unresolved = required.filter { draft in
             guard let override = normalizedOverrides[draft.id] else { return true }
             return override.artist.isEmpty || override.album.isEmpty
@@ -1697,30 +1699,49 @@ final class LibraryStore: ObservableObject {
                 )
             }
             activity = .failed(L10n.format("import.issueCount", unresolved.count))
-            return
+            return false
         }
         let result = await repository.importFiles(
             urls,
             existing: tracks,
             requiredMetadataOverrides: normalizedOverrides
         )
-        guard generation == storageGeneration else { return }
+#if DEBUG
+        if let importFinishedTestGate { await importFinishedTestGate() }
+#endif
+        guard generation == storageGeneration else { return false }
         tracks.append(contentsOf: result.imported)
         tracks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         contentRevision &+= 1
+        let attemptedRevision = contentRevision
         lastIssues = result.issues
 
         do {
             try await repository.save(tracks: tracks)
-            guard generation == storageGeneration else { return }
+            guard generation == storageGeneration else { return false }
             selectedTrackID = result.imported.first?.id ?? selectedTrackID
             scheduleSearchIndexSynchronization(document: currentDocument())
             activity =
                 result.issues.isEmpty
                 ? .idle : .failed(L10n.format("import.issueCount", result.issues.count))
+            return result.issues.isEmpty
         } catch {
-            activity = .failed(error.localizedDescription)
+            guard generation == storageGeneration else { return false }
+            await reconcileFailedImport(error, repository: repository, generation: generation, revision: attemptedRevision)
+            return false
         }
+    }
+
+    private func reconcileFailedImport(_ error: Error, repository: LibraryRepository,
+                                       generation: UUID, revision: Int) async {
+        guard generation == storageGeneration, revision == contentRevision else { return }
+        if case LibraryRepository.RepositoryError.staleOrganizedTrack = error,
+           let actual = try? await repository.load(),
+           generation == storageGeneration, revision == contentRevision {
+            await applyLoadedLibrary(actual)
+        }
+        guard generation == storageGeneration else { return }
+        activity = .failed(error.localizedDescription)
     }
 
     @discardableResult
@@ -1755,7 +1776,7 @@ final class LibraryStore: ObservableObject {
             metadataOverrides: overrides
         )
 #if DEBUG
-        if let cdImportFinishedTestGate { await cdImportFinishedTestGate() }
+        if let importFinishedTestGate { await importFinishedTestGate() }
 #endif
         guard generation == storageGeneration else { return 0 }
         tracks.append(contentsOf: result.imported)
@@ -1777,14 +1798,7 @@ final class LibraryStore: ObservableObject {
             return result.imported.count
         } catch {
             guard generation == storageGeneration else { return 0 }
-            if case LibraryRepository.RepositoryError.staleOrganizedTrack = error,
-               contentRevision == attemptedRevision,
-               let actual = try? await repository.load(),
-               generation == storageGeneration, contentRevision == attemptedRevision {
-                await applyLoadedLibrary(actual)
-                guard generation == storageGeneration else { return 0 }
-            }
-            activity = .failed(error.localizedDescription)
+            await reconcileFailedImport(error, repository: repository, generation: generation, revision: attemptedRevision)
             return 0
         }
     }

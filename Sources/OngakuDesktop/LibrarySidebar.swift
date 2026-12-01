@@ -96,7 +96,7 @@ struct LibrarySidebar: View {
                         sidebarSystemImage(section.systemImage)
                     }
                         .fixedSize(horizontal: true, vertical: false)
-                        .tag(SidebarDestination.section(section))
+                        .modifier(SidebarRowNavigation(destination: SidebarDestination.section(section), openRoot: openRoot))
                 }
             }
 
@@ -195,13 +195,13 @@ struct LibrarySidebar: View {
                     sidebarSystemImage(LibrarySection.effects.systemImage)
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                .tag(SidebarDestination.section(.effects))
+                .modifier(SidebarRowNavigation(destination: SidebarDestination.section(.effects), openRoot: openRoot))
                 Label {
                     Text(L10n.text("sidebar.applicationAudio"))
                 } icon: {
                     sidebarSystemImage("waveform")
                 }
-                .tag(SidebarDestination.section(.applicationAudio))
+                .modifier(SidebarRowNavigation(destination: SidebarDestination.section(.applicationAudio), openRoot: openRoot))
                 if #available(macOS 14.2, *) {
                     ApplicationAudioCaptureSidebarStatus()
                 }
@@ -223,7 +223,7 @@ struct LibrarySidebar: View {
                 } icon: {
                     sidebarSystemImage(LibrarySection.duplicates.systemImage)
                 }
-                .tag(SidebarDestination.section(.duplicates))
+                .modifier(SidebarRowNavigation(destination: SidebarDestination.section(.duplicates), openRoot: openRoot))
 
                 Label {
                     HStack {
@@ -239,7 +239,7 @@ struct LibrarySidebar: View {
                 } icon: {
                     sidebarSystemImage(LibrarySection.needsAttention.systemImage)
                 }
-                .tag(SidebarDestination.section(.needsAttention))
+                .modifier(SidebarRowNavigation(destination: SidebarDestination.section(.needsAttention), openRoot: openRoot))
             }
         }
         .tint(.blue)
@@ -559,7 +559,7 @@ struct LibrarySidebar: View {
                 )
             }
         }
-        .tag(SidebarDestination.playlist(playlist.id))
+        .modifier(SidebarRowNavigation(destination: SidebarDestination.playlist(playlist.id), openRoot: openRoot))
         .draggable("playlist:\(playlist.id.uuidString)")
         .dropDestination(for: String.self) { payloads, location in
             if let sourceID = payloads.compactMap(parsePlaylistID).first {
@@ -731,6 +731,11 @@ struct LibrarySidebar: View {
     private func safeFilename(_ value: String) -> String {
         let invalid = CharacterSet(charactersIn: "/:")
         return value.components(separatedBy: invalid).joined(separator: "-")
+    }
+
+    private func openRoot(_ destination: SidebarDestination) {
+        sidebarSelection.wrappedValue = destination
+        library.sidebarRootRevision &+= 1
     }
 
     private var sidebarSelection: Binding<SidebarDestination?> {
@@ -1450,5 +1455,17 @@ private struct PlaylistEditorView: View {
             errorMessage = error.localizedDescription
             isSaving = false
         }
+    }
+}
+
+private struct SidebarRowNavigation: ViewModifier {
+    let destination: SidebarDestination
+    let openRoot: (SidebarDestination) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture(count: 2).onEnded { openRoot(destination) })
+            .tag(destination)
     }
 }

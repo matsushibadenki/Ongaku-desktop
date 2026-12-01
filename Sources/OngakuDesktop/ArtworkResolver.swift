@@ -102,6 +102,8 @@ struct ArtworkThumbnail: View {
     let fallbackLetter: String
     var onEditAlbum: (() -> Void)? = nil
     var onEditArtist: (() -> Void)? = nil
+    var alternateCustomArtworkSubject: ArtworkSubject? = nil
+    var onArtworkChange: ((NSImage?) -> Void)? = nil
 
     @State private var artwork: NSImage?
     @State private var isRefreshing = false
@@ -111,6 +113,7 @@ struct ArtworkThumbnail: View {
 
     private var requestID: String {
         subject.cacheKey
+            + "|" + (alternateCustomArtworkSubject?.cacheKey ?? "")
             + "|" + tracks.map(\.sha256).joined(separator: "|")
             + "|revision:\(library.contentRevision)"
             + "|network:\(artworkPrivacy.allowsAutomaticExternalArtwork)"
@@ -202,15 +205,22 @@ struct ArtworkThumbnail: View {
         } message: {
             Text(L10n.text("artwork.externalLookup.albumMessage"))
         }
+        .onChange(of: artwork, initial: true) { _, image in
+            onArtworkChange?(image)
+        }
         .task(id: requestID) {
             artwork = nil
-            if let custom = await ArtworkResolver.shared.customArtworkData(for: subject),
-               !Task.isCancelled {
-                let image = await ArtworkDisplayDecoder.image(for: custom)
+            let resolver = ArtworkResolver.shared
+            var custom = await resolver.customArtworkData(for: subject)
+            if custom == nil, let alternateCustomArtworkSubject, alternateCustomArtworkSubject != subject {
+                custom = await resolver.customArtworkData(for: alternateCustomArtworkSubject)
+            }
+            if let custom, let image = await ArtworkDisplayDecoder.image(for: custom) {
                 guard !Task.isCancelled else { return }
                 artwork = image
                 return
             }
+            guard !Task.isCancelled else { return }
             let urls = tracks.map(\.fileURL)
             let embedded = await EmbeddedArtworkCache.shared.firstArtworkData(for: urls)
             let data: Data?

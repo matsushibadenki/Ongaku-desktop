@@ -3,9 +3,9 @@ import Foundation
 
 enum DeviceSyncService {
     static let serviceType = "ongaku-sync"
-    static let pairingDecisionTimeout: TimeInterval = 25
-    static let invitationTimeout: TimeInterval = 30
-    static let connectionAttemptTimeout: TimeInterval = 35
+    static let pairingDecisionTimeout: TimeInterval = 90
+    static let invitationTimeout: TimeInterval = 110
+    static let connectionAttemptTimeout: TimeInterval = 120
 }
 
 enum DeviceSyncConnectionState: Equatable, Sendable {

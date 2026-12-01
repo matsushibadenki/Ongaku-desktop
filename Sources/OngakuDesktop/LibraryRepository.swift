@@ -174,6 +174,16 @@ actor LibraryRepository {
         var entries: [MediaOrganizationJournalEntry]
     }
 
+    private struct DuplicateCatalogTrackID: LocalizedError {
+        var errorDescription: String? { CocoaError(.fileReadCorruptFile).localizedDescription }
+    }
+
+    private static func hasUniqueTrackIDs(_ tracks: [Track]) -> Bool {
+        var ids: Set<UUID> = []
+        ids.reserveCapacity(tracks.count)
+        return tracks.allSatisfy { ids.insert($0.id).inserted }
+    }
+
     private struct DecodedLibraryDocument {
         var document: LibraryDocument
         var migratedFromSchemaVersion: Int?
@@ -1647,6 +1657,15 @@ actor LibraryRepository {
             } catch {
                 guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
                 decoded = try decodeDocument(at: backupURL)
+                if error is DuplicateCatalogTrackID {
+                    let bytes = try Data(contentsOf: manifestURL)
+                    let evidence = rootURL.appendingPathComponent("library-v1.duplicate-ids-" + digest(bytes) + ".json")
+                    if !fileManager.fileExists(atPath: evidence.path) {
+                        try bytes.write(to: evidence, options: .withoutOverwriting)
+                    } else if try Data(contentsOf: evidence) != bytes {
+                        throw CocoaError(.fileWriteFileExists)
+                    }
+                }
                 decodedSourceURL = backupURL
                 recoveredFromBackup = true
             }
@@ -1725,16 +1744,19 @@ actor LibraryRepository {
 
     func currentMediaDirectoryURL() -> URL { mediaURL }
 
-    func requiredImportMetadata(for sourceURLs: [URL]) async -> [RequiredImportMetadataDraft] {
+    func requiredImportMetadata(for sourceURLs: [URL], receivedItems: [URL: DeviceSyncItem] = [:]) async -> [RequiredImportMetadataDraft] {
         var drafts: [RequiredImportMetadataDraft] = []
         for source in sourceURLs {
             let didAccess = source.startAccessingSecurityScopedResource()
+            let received = receivedItems[source]
+            let originalName = received.map { URL(fileURLWithPath: $0.fileName) } ?? source
             let metadata = await Self.readMetadata(
                 from: source,
-                fallbackName: source.deletingPathExtension().lastPathComponent
+                fallbackName: originalName.deletingPathExtension().lastPathComponent,
+                received: received
             )
             if didAccess { source.stopAccessingSecurityScopedResource() }
-            guard metadata.requiresArtist || metadata.requiresAlbum else { continue }
+            guard received != nil || metadata.requiresArtist || metadata.requiresAlbum else { continue }
             drafts.append(RequiredImportMetadataDraft(
                 sourceURL: source,
                 title: metadata.title,
@@ -1986,6 +2008,7 @@ actor LibraryRepository {
         guard !fileManager.fileExists(atPath: overlayJournalURL.path) else { throw CocoaError(.fileWriteUnknown) }
         let document = try documentForMutation()
         guard document.tracks == previous else { throw CocoaError(.fileWriteUnknown) }
+        guard Self.hasUniqueTrackIDs(updated) else { throw DuplicateCatalogTrackID() }
         var isDirectory: ObjCBool = false
         if fileManager.fileExists(atPath: overlayTagsURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
             throw CocoaError(.fileWriteFileExists)
@@ -2338,7 +2361,7 @@ actor LibraryRepository {
                 let metadata = await Self.readMetadata(from: staged, fallbackName: source.deletingPathExtension().lastPathComponent)
                 let metadataOverride = metadataOverrides[source.standardizedFileURL.path]
                 let requiredOverride = requiredMetadataOverrides[source.standardizedFileURL.path]
-                let title = metadataOverride?.title ?? metadata.title
+                let title = metadataOverride?.title ?? requiredOverride?.title ?? metadata.title
                 let artist = metadataOverride?.artist ?? requiredOverride?.artist ?? metadata.artist
                 let album = metadataOverride?.album ?? requiredOverride?.album ?? metadata.album
                 let albumArtist = metadataOverride?.albumArtist ?? metadata.albumArtist
@@ -2795,6 +2818,12 @@ actor LibraryRepository {
     }
 
     private func decodeDocument(data: Data) throws -> DecodedLibraryDocument {
+        let decoded = try decodeVersionedDocument(data)
+        guard Self.hasUniqueTrackIDs(decoded.document.tracks) else { throw DuplicateCatalogTrackID() }
+        return decoded
+    }
+
+    private func decodeVersionedDocument(_ data: Data) throws -> DecodedLibraryDocument {
         if let envelope = try? decoder.decode(CatalogEnvelope.self, from: data) {
             let header = envelope.header
             switch header.schemaVersion ?? 0 {
@@ -3026,7 +3055,8 @@ actor LibraryRepository {
         guard let journal = try? decoder.decode(CatalogWriteJournal.self, from: data),
               journal.version == 1,
               let document = try? decoder.decode(LibraryDocument.self, from: journal.manifest),
-              document.schemaVersion == LibraryDocument.currentSchema else {
+              document.schemaVersion == LibraryDocument.currentSchema,
+              Self.hasUniqueTrackIDs(document.tracks) else {
             throw CatalogWriteRecoveryRequired()
         }
         let current: Data? = fileManager.fileExists(atPath: manifestURL.path) ? try Data(contentsOf: manifestURL) : nil
@@ -3079,6 +3109,7 @@ actor LibraryRepository {
         backUpReadablePrimary: Bool,
         clearsRegistrations: Bool = false
     ) throws {
+        guard Self.hasUniqueTrackIDs(document.tracks) else { throw DuplicateCatalogTrackID() }
         if !performingOverlayMutation && fileManager.fileExists(atPath: overlayJournalURL.path) {
             throw OverlayRecoveryRequired()
         }
@@ -3631,7 +3662,7 @@ actor LibraryRepository {
         return safe.isEmpty ? "Unknown" : String(safe.precomposedStringWithCanonicalMapping.prefix(180))
     }
 
-    private nonisolated static func readMetadata(from url: URL, fallbackName: String) async -> (
+    private nonisolated static func readMetadata(from url: URL, fallbackName: String, received: DeviceSyncItem? = nil) async -> (
         title: String,
         artist: String,
         album: String,
@@ -3678,8 +3709,7 @@ actor LibraryRepository {
             for identifier: AVMetadataIdentifier
         ) async -> (number: Int?, total: Int?) {
             guard let value = await string(for: identifier) else { return (nil, nil) }
-            let parts = value.split(separator: "/", maxSplits: 1).map(String.init)
-            return (Int(parts[0]), parts.count > 1 ? Int(parts[1]) : nil)
+            return parseNumberAndTotal(value)
         }
 
         func firstString(for identifiers: [AVMetadataIdentifier]) async -> String? {
@@ -3720,10 +3750,17 @@ actor LibraryRepository {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let embeddedAlbum = (await string(for: .commonIdentifierAlbumName) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let taggedTitle = await string(for: .commonIdentifierTitle)
+        func nonempty(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        }
+        let artist = nonempty(embeddedArtist) ?? nonempty(received?.artist)
+        let album = nonempty(embeddedAlbum) ?? nonempty(received?.album)
         return (
-            await string(for: .commonIdentifierTitle) ?? parsed.title,
-            embeddedArtist.isEmpty ? parsed.artist : embeddedArtist,
-            embeddedAlbum.isEmpty ? L10n.text("metadata.unknownAlbum") : embeddedAlbum,
+            nonempty(taggedTitle) ?? nonempty(received?.title) ?? parsed.title,
+            artist ?? parsed.artist,
+            album ?? L10n.text("metadata.unknownAlbum"),
             await string(for: .id3MetadataPerformerSortOrder) ?? "",
             await string(for: .id3MetadataAlbumSortOrder) ?? "",
             await string(for: .iTunesMetadataAlbumArtist) ?? "",
@@ -3749,9 +3786,14 @@ actor LibraryRepository {
                 text.isEmpty ? nil : TrackLyrics(plainText: text, source: .embedded)
             },
             duration.isFinite ? max(0, duration) : 0,
-            embeddedArtist.isEmpty,
-            embeddedAlbum.isEmpty
+            artist == nil,
+            album == nil
         )
+    }
+
+    nonisolated static func parseNumberAndTotal(_ value: String) -> (number: Int?, total: Int?) {
+        let parts = value.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        return (parts.first.flatMap { Int($0) }, parts.dropFirst().first.flatMap { Int($0) })
     }
 
     private nonisolated static func parseFileName(_ value: String) -> (artist: String, title: String) {

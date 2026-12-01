@@ -80,12 +80,16 @@ struct TrackInspector: View {
     }
 
     private func artwork(for track: Track) -> some View {
-        ArtworkThumbnail(
-            tracks: [track],
-            subject: .album(name: track.album, artist: track.artist),
+        let albumTracks = library.tracks.filter { $0.albumID == track.albumID }
+        // Album cards and the album editor use the first track in this group.
+        let representative = albumTracks.first ?? track
+        return ArtworkThumbnail(
+            tracks: [track] + albumTracks.filter { $0.id != track.id },
+            subject: .album(name: representative.album, artist: representative.artist),
             shape: .roundedRectangle,
             fallbackSymbol: "waveform",
-            fallbackLetter: String(track.album.prefix(1)).uppercased()
+            fallbackLetter: String(track.album.prefix(1)).uppercased(),
+            alternateCustomArtworkSubject: .album(name: track.album, artist: track.artist)
         )
         .id(track.id)
         .aspectRatio(1, contentMode: .fit)

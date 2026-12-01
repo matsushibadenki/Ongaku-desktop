@@ -177,7 +177,8 @@ struct LibraryContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if library.selectedPlaylist != nil || library.selectedSection != .applicationAudio {
+            if albumForDetail == nil,
+               library.selectedPlaylist != nil || library.selectedSection != .applicationAudio {
                 header
             }
 
@@ -249,6 +250,10 @@ struct LibraryContent: View {
             Button(L10n.text("common.ok")) { deletionErrorMessage = nil }
         } message: {
             Text(deletionErrorMessage ?? "")
+        }
+        .onChange(of: library.sidebarRootRevision) {
+            selectedAlbumID = nil
+            selectedArtistID = nil
         }
         .onChange(of: library.selectedSection) { _, section in
             restoreSavedSortOrder(for: section)
@@ -494,9 +499,10 @@ struct LibraryContent: View {
     private var sectionContentForLibrary: some View {
         switch library.selectedSection {
         case .albums:
-            if let album = selectedAlbum {
+            if let album = albumForDetail {
                 AlbumDetail(
                     album: album,
+                    sectionHeader: header,
                     onBack: { selectedAlbumID = nil },
                     onEditTrack: editTrack,
                     onEditAlbum: editAlbum,
@@ -820,8 +826,11 @@ struct LibraryContent: View {
         library.presentation.albums
     }
 
-    private var selectedAlbum: AlbumGroup? {
-        guard let selectedAlbumID else { return nil }
+    private var albumForDetail: AlbumGroup? {
+        guard library.selectedPlaylist == nil, library.selectedSection == .albums,
+              library.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !library.isPresentationUpdating, !library.filteredTracks.isEmpty,
+              let selectedAlbumID else { return nil }
         return albums.first { $0.id == selectedAlbumID }
     }
 
@@ -1878,13 +1887,16 @@ private struct DetailTableSelectionSync: ViewModifier {
     }
 }
 
-private struct AlbumDetail: View {
+private struct AlbumDetail<SectionHeader: View>: View {
     @FocusState private var isTrackTableFocused: Bool
     @State private var tableSelection: Track.ID?
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlaybackController
 
+    @State private var backdrop: (albumID: AlbumGroup.ID, image: NSImage)?
+
     let album: AlbumGroup
+    let sectionHeader: SectionHeader
     let onBack: () -> Void
     let onEditTrack: (Track) -> Void
     let onEditAlbum: (AlbumGroup) -> Void
@@ -1901,12 +1913,34 @@ private struct AlbumDetail: View {
                 albumDetailContent(compact: false)
             }
         }
-        .background(AppTheme.canvas)
+        .background(AppTheme.surface)
     }
 
     private func albumDetailContent(compact: Bool) -> some View {
         VStack(spacing: 0) {
-            albumHeader
+            VStack(spacing: 0) {
+                sectionHeader
+                albumHeader
+            }
+            .frame(maxWidth: .infinity)
+            .background {
+                GeometryReader { proxy in
+                    if let backdrop, backdrop.albumID == album.id {
+                        Image(nsImage: backdrop.image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .clipped()
+                            .scaleEffect(1.15)
+                            .blur(radius: 18)
+                            .overlay(AppTheme.canvas.opacity(0.72))
+                            .clipped()
+                    }
+                }
+                .background(AppTheme.canvas)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
 
             Divider()
                 .overlay(AppTheme.rule)
@@ -1935,7 +1969,10 @@ private struct AlbumDetail: View {
                     shape: .roundedRectangle,
                     fallbackSymbol: "square.stack.3d.up.fill",
                     fallbackLetter: String(album.name.prefix(1)).uppercased(),
-                    onEditAlbum: { onEditAlbum(album) }
+                    onEditAlbum: { onEditAlbum(album) },
+                    onArtworkChange: { image in
+                        backdrop = image.map { (albumID: album.id, image: $0) }
+                    }
                 )
                 .frame(width: 168, height: 168)
                 .shadow(color: .black.opacity(0.16), radius: 14, y: 7)
@@ -1988,6 +2025,7 @@ private struct AlbumDetail: View {
         .padding(.top, AppTheme.spaceXS)
         .padding(.bottom, AppTheme.spaceLG)
         .fixedSize(horizontal: false, vertical: true)
+
     }
 
     private var trackTable: some View {
@@ -2064,6 +2102,7 @@ private struct AlbumDetail: View {
             player.play(track, queue: album.sortedTracks)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .scrollContentBackground(.hidden)
         .padding(.bottom, AppTheme.spaceMD)
     }
 }

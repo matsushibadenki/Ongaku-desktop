@@ -377,6 +377,29 @@ struct M8TransferResilienceMilestoneTests {
         #expect(names.contains { $0.hasPrefix("ongaku-mobile-manifest.json.corrupt-") })
     }
 
+    @Test("Missing or duplicate-ID manifests recover from the previous commit")
+    func receivedLibraryRecoversInterruptedRepair() throws {
+        let fixture = try makeChunkFixture(byteCount: 1000)
+        defer { fixture.cleanUp() }
+        let directory = fixture.root.appendingPathComponent("library")
+        let repository = DeviceReceivedLibraryRepository(directory: directory)
+        let commit = try repository.commitVerifiedFile(at: fixture.sourceURL, item: fixture.item)
+        let primary = directory.appendingPathComponent("ongaku-mobile-manifest.json")
+        let backup = primary.appendingPathExtension("previous")
+        try FileManager.default.moveItem(at: primary, to: backup)
+        #expect(try repository.load() == commit.snapshot)
+        let duplicate = try JSONEncoder().encode([commit.item, commit.item])
+        try duplicate.write(to: primary)
+        #expect(try repository.load() == commit.snapshot)
+        let evidence = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.contains(".corrupt-") }
+        #expect(try Data(contentsOf: #require(evidence)) == duplicate)
+        try duplicate.write(to: primary)
+        try FileManager.default.removeItem(at: backup)
+        #expect(throws: DeviceReceivedLibraryError.corruptManifest) { try repository.load() }
+        #expect(try Data(contentsOf: primary) == duplicate)
+    }
+
     @Test("Validated chunk snapshots preserve wire values and byte-exact payloads")
     func validatedSnapshotRoundTrip() throws {
         let fixture = try makeChunkFixture(byteCount: 150_123); defer { fixture.cleanUp() }

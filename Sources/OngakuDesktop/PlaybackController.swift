@@ -2772,7 +2772,7 @@ final class PlaybackController: ObservableObject {
               let saved = try? JSONDecoder().decode([RealtimeAudioEffectSetting].self, from: data) else {
             return defaults
         }
-        let savedByKind = Dictionary(uniqueKeysWithValues: saved.map { ($0.kind, $0) })
+        let savedByKind = Dictionary(saved.map { ($0.kind, $0) }, uniquingKeysWith: { _, latest in latest })
         return defaults.map { defaultSetting in
             guard var restored = savedByKind[defaultSetting.kind] else { return defaultSetting }
             let definitions = defaultSetting.kind.parameterDefinitions

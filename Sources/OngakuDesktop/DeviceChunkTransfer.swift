@@ -720,32 +720,39 @@ final class DeviceReceivedLibraryRepository: @unchecked Sendable {
     }
 
     private func loadRecoveringIfNeeded() throws -> DeviceReceivedLibrarySnapshot {
-        guard fileManager.fileExists(atPath: manifestURL.path) else {
-            return DeviceReceivedLibrarySnapshot(items: [], fileURLs: [:])
-        }
+        let primary: Data?
         do {
-            return snapshot(for: try decode(at: manifestURL))
-        } catch {
-            guard fileManager.fileExists(atPath: backupURL.path),
-                  let backupItems = try? decode(at: backupURL) else {
-                throw DeviceReceivedLibraryError.corruptManifest
-            }
-            let corruptURL = directory.appendingPathComponent(
+            primary = try Data(contentsOf: manifestURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            primary = nil
+        }
+        if let primary, let items = try? decode(primary) {
+            return snapshot(for: items)
+        }
+        let backup: Data
+        do {
+            backup = try Data(contentsOf: backupURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            if primary == nil { return DeviceReceivedLibrarySnapshot(items: [], fileURLs: [:]) }
+            throw DeviceReceivedLibraryError.corruptManifest
+        }
+        let items = try decode(backup)
+        if let primary {
+            let evidence = directory.appendingPathComponent(
                 "\(manifestURL.lastPathComponent).corrupt-\(UUID().uuidString)"
             )
-            try fileManager.moveItem(at: manifestURL, to: corruptURL)
-            do {
-                try Data(contentsOf: backupURL).write(to: manifestURL, options: .atomic)
-            } catch {
-                try? fileManager.moveItem(at: corruptURL, to: manifestURL)
-                throw error
-            }
-            return snapshot(for: backupItems)
+            try primary.write(to: evidence, options: .withoutOverwriting)
         }
+        try backup.write(to: manifestURL, options: .atomic)
+        return snapshot(for: items)
     }
 
-    private func decode(at url: URL) throws -> [DeviceSyncItem] {
-        try decoder.decode([DeviceSyncItem].self, from: Data(contentsOf: url))
+    private func decode(_ data: Data) throws -> [DeviceSyncItem] {
+        guard let items = try? decoder.decode([DeviceSyncItem].self, from: data),
+              Set(items.map(\.id)).count == items.count else {
+            throw DeviceReceivedLibraryError.corruptManifest
+        }
+        return items
     }
 
     private func snapshot(for decoded: [DeviceSyncItem]) -> DeviceReceivedLibrarySnapshot {
@@ -769,7 +776,7 @@ final class DeviceReceivedLibraryRepository: @unchecked Sendable {
         let data = try encoder.encode(items)
         if fileManager.fileExists(atPath: manifestURL.path),
            let previous = try? Data(contentsOf: manifestURL),
-           (try? decoder.decode([DeviceSyncItem].self, from: previous)) != nil {
+           (try? decode(previous)) != nil {
             try previous.write(to: backupURL, options: .atomic)
         }
         try beforePersist()

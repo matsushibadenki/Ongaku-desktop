@@ -4,9 +4,7 @@ import UniformTypeIdentifiers
 
 private struct PendingRequiredMetadataImport: Identifiable {
     let id = UUID()
-    let sourceURLs: [URL]
     let drafts: [RequiredImportMetadataDraft]
-    let cleanupURLs: [URL]
 }
 
 struct ContentView: View {
@@ -28,7 +26,16 @@ struct ContentView: View {
     @State private var isDropTargeted = false
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var pendingRequiredMetadataImport: PendingRequiredMetadataImport?
-    @State private var deferredImportCleanupURLs: [URL] = []
+    @State private var reviewedDrafts: [RequiredImportMetadataDraft]?
+    @State private var importDecision: CheckedContinuation<[RequiredImportMetadataDraft]?, Never>?
+    private struct ImportRequest {
+        let urls: [URL]
+        let cleanupURLs: [URL]
+        let receivedItems: [URL: DeviceSyncItem]
+        let generation: UUID
+    }
+    @State private var importQueue: [ImportRequest] = []
+    @State private var isProcessingImports = false
 
     var body: some View {
         playerAwareLayout
@@ -111,17 +118,14 @@ struct ContentView: View {
                 .environmentObject(phoneSync)
         }
         .sheet(item: $pendingRequiredMetadataImport, onDismiss: {
-            cleanupImportedSources(deferredImportCleanupURLs)
-            deferredImportCleanupURLs = []
+            let decision = importDecision
+            importDecision = nil
+            decision?.resume(returning: reviewedDrafts)
+            reviewedDrafts = nil
         }) { request in
             RequiredImportMetadataView(drafts: request.drafts) { drafts in
-                deferredImportCleanupURLs = []
+                reviewedDrafts = drafts
                 pendingRequiredMetadataImport = nil
-                importReviewedFiles(
-                    request.sourceURLs,
-                    drafts: drafts,
-                    cleanupURLs: request.cleanupURLs
-                )
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .requestImport)) { _ in
@@ -159,9 +163,9 @@ struct ContentView: View {
         }
         .onAppear {
             library.undoManager = undoManager
-            phoneSync.onVerifiedIncomingFile = { url in
+            phoneSync.onVerifiedIncomingFile = { url, item in
                 Task { @MainActor in
-                    await prepareFilesForImport([url], cleanupURLs: [url])
+                    await prepareFilesForImport([url], cleanupURLs: [url], receivedItems: [url: item])
                 }
             }
             guard !LibraryQualificationConfiguration.isEnabled else { return }
@@ -273,32 +277,38 @@ struct ContentView: View {
 
     private func prepareFilesForImport(
         _ urls: [URL],
-        cleanupURLs: [URL] = []
+        cleanupURLs: [URL] = [],
+        receivedItems: [URL: DeviceSyncItem] = [:]
     ) async {
         guard !urls.isEmpty else { return }
-        let drafts = await library.requiredImportMetadata(for: urls)
-        guard !drafts.isEmpty else {
-            await library.importFiles(urls)
-            cleanupImportedSources(cleanupURLs)
-            return
+        importQueue.append(ImportRequest(urls: urls, cleanupURLs: cleanupURLs,
+                                         receivedItems: receivedItems, generation: library.storageGeneration))
+        guard !isProcessingImports else { return }
+        isProcessingImports = true
+        defer { isProcessingImports = false }
+        while !importQueue.isEmpty {
+            await processImport(importQueue.removeFirst())
         }
-        pendingRequiredMetadataImport = PendingRequiredMetadataImport(
-            sourceURLs: urls,
-            drafts: drafts,
-            cleanupURLs: cleanupURLs
-        )
-        deferredImportCleanupURLs = cleanupURLs
     }
 
-    private func importReviewedFiles(
-        _ urls: [URL],
-        drafts: [RequiredImportMetadataDraft],
-        cleanupURLs: [URL]
-    ) {
-        let overrides = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, $0) })
-        Task {
-            await library.importFiles(urls, requiredMetadataOverrides: overrides)
-            cleanupImportedSources(cleanupURLs)
+    private func processImport(_ request: ImportRequest) async {
+        guard request.generation == library.storageGeneration else { return }
+        var drafts = await library.requiredImportMetadata(for: request.urls, receivedItems: request.receivedItems)
+        if drafts.contains(where: { !$0.isComplete }) {
+            let reviewed: [RequiredImportMetadataDraft]? = await withCheckedContinuation { continuation in
+                importDecision = continuation
+                pendingRequiredMetadataImport = PendingRequiredMetadataImport(drafts: drafts)
+            }
+            guard let reviewed else {
+                cleanupImportedSources(request.cleanupURLs)
+                return
+            }
+            drafts = reviewed
+        }
+        guard request.generation == library.storageGeneration else { return }
+        let overrides = Dictionary(drafts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if await library.importFiles(request.urls, requiredMetadataOverrides: overrides) {
+            cleanupImportedSources(request.cleanupURLs)
         }
     }
 

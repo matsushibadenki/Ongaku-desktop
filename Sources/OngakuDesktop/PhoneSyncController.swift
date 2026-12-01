@@ -63,7 +63,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
     @Published private(set) var bulkSyncFailedCount = 0
     @Published private(set) var bulkSyncCurrentTitle: String?
 
-    var onVerifiedIncomingFile: ((URL) -> Void)?
+    var onVerifiedIncomingFile: ((URL, DeviceSyncItem) -> Void)?
     var onReceivedOverlays: (([DeviceSyncTrackOverlay]) -> Void)?
 
     private let peerID = MCPeerID(displayName: Host.current().localizedName ?? "Mac")
@@ -186,8 +186,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
         connectionState = .disconnected
         lock.withLock { peersByID.removeAll() }
         discoveredPhones = []
-        remoteItems = []
-        remoteStorageInfo = nil
+        clearRemoteManifest()
         stopUSBDetection()
         resetBulkSync()
     }
@@ -500,12 +499,22 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
     }
 #endif
 
+    private func clearRemoteManifest() {
+        remoteStorageInfo = nil
+        remoteOverlays = []
+        remotePlaylistOverlays = []
+        remoteItems = []
+        lock.withLock {
+            remoteSupportsChunkTransfer = false
+            remoteSupportsResourceReceipts = false
+        }
+    }
+
     func disconnect() {
         interruptActiveTransfers()
         session.disconnect()
         connectionState = isStarted ? .searching : .disconnected
-        remoteItems = []
-        remoteStorageInfo = nil
+        clearRemoteManifest()
         connectionAttemptTimeoutWorkItem?.cancel()
         connectionAttemptTimeoutWorkItem = nil
         resetBulkSync()
@@ -976,7 +985,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
             updateTransferProgress(id: transferID, fraction: 1, completedBytes: announcement.item.fileSize)
             removeProgress(for: transferID)
             DispatchQueue.main.async { [weak self] in
-                self?.onVerifiedIncomingFile?(destination)
+                self?.onVerifiedIncomingFile?(destination, announcement.item)
             }
             completeBulkDownloadIfNeeded(announcement, error: nil)
         } catch {
@@ -1125,7 +1134,7 @@ final class PhoneSyncController: NSObject, ObservableObject, @unchecked Sendable
             }
         case .checkpoints(let values): resumableTransfers = values
         case .committed(let descriptor, let url, let snapshot):
-            onVerifiedIncomingFile?(url)
+            onVerifiedIncomingFile?(url, descriptor.item)
             completeBulkDownloadIfNeeded(.init(transferID: descriptor.transferID,
                 direction: descriptor.direction, item: descriptor.item), error: nil)
             _ = snapshot
@@ -1231,8 +1240,7 @@ extension PhoneSyncController: MCSessionDelegate {
                 connectionAttemptTimeoutWorkItem?.cancel()
                 connectionAttemptTimeoutWorkItem = nil
                 connectionState = isStarted ? .searching : .disconnected
-                remoteItems = []
-                remoteStorageInfo = nil
+                clearRemoteManifest()
                 resetBulkSync()
                 if isStarted { scheduleDiscoveryRetry() }
             case .connecting:

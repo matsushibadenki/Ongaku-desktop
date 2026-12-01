@@ -45,13 +45,15 @@ struct RecoveryCopyTests {
     }
     private func snapshot(_ root: URL, ignoringSearchIndexRollback: Bool = false) throws -> [String: Data] {
         var result: [String: Data] = [:]
+        let catalog = PortableLibraryStorage(mediaURL: root).rootURL
+        let rollbackName = "catalog-json-rollback.json"
         let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])!
         for case let file as URL in walk where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
             // LibraryStore's independent derived index may finish concurrently.
             // It is not source catalog/audio/recovery data.
             if file.lastPathComponent.contains(".sqlite") { continue }
-            if ignoringSearchIndexRollback, file == PortableLibraryStorage(mediaURL: root).rootURL
-                .appendingPathComponent("catalog-json-rollback.json") {
+            if ignoringSearchIndexRollback, file.deletingLastPathComponent() == catalog,
+               file.lastPathComponent == rollbackName || file.lastPathComponent.hasPrefix(rollbackName + ".sb-") {
                 continue
             }
             result[String(file.path.dropFirst(root.path.count + 1))] = try Data(contentsOf: file)

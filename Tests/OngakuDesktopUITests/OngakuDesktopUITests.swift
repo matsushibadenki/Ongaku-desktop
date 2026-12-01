@@ -58,6 +58,28 @@ final class OngakuDesktopUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSidebarDoubleClickReturnsFromAlbumDetail() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OngakuSidebarTest-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = qualificationApplication(rootURL: root, prepare: false)
+        app.launchArguments += ["--ongaku-qualification-prepare", "20"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(waitForVisibleCount("20", in: app, timeout: 30))
+        let albums = app.outlines.staticTexts["Albums"].firstMatch
+        XCTAssertTrue(albums.waitForExistence(timeout: 5))
+        albums.click()
+        let card = app.buttons["Album 00000, Artist 0000"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.click()
+        XCTAssertTrue(app.buttons["All Albums"].waitForExistence(timeout: 5))
+        albums.doubleClick()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["All Albums"].exists)
+    }
+
     /// Opt-in because this creates and renders the full 100,000-track qualification catalog.
     /// Run from a Release test action with ONGAKU_RUN_UI_PERFORMANCE=1.
     @MainActor
