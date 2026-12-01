@@ -7,7 +7,7 @@ root="Sources/OngakuDesktop"
 effect_sources=("$root/AudioEffectPreset.swift" "$root/EffectTransitionPolicy.swift"
  "$root/AudioEffectNode.swift" "$root/AudioEffectModuleRegistry.swift" "$root/"*AudioEffect.swift)
 unit_root="Sources/OngakuAudioDSP"; header_root="$unit_root/include"
-for unit in GainEnvelope TruePeak SpectralTransient; do
+for unit in GainEnvelope TruePeak SpectralTransient WarmShaper; do
  xcrun clang++ -std=c++20 -O2 -fobjc-arc -fblocks -I "$header_root" -c "$unit_root/${unit}AudioUnit.mm" -o "$audit_dir/$unit.o"
 done
 swiftc -parse-as-library -O -suppress-warnings -module-cache-path "$audit_dir/cache" \
